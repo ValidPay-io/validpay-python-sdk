@@ -2,7 +2,9 @@
 
 Official Python SDK for the [ValidPay](https://validpay.com) document
 verification API. Provides client-side AES-256-GCM encryption and a thin
-client around the ValidPay HTTP API.
+client around the ValidPay HTTP API. Leads with **End-Cell issuance (blind
+rail)** — a 3-of-3 XOR key split across the QR, the platform, and the
+independent KeyHalve rail, so no single party can read or reassemble the key.
 
 The encryption format is wire-compatible with the
 [Node.js SDK](https://github.com/ValidPay-io/validpay-node-sdk): a payload
@@ -62,11 +64,11 @@ print(verification.issuer_verified) # True
 print(verification.status)          # "active"
 ```
 
-> **Simpler 2-share option:** `create_split_key_intent()` splits the key between
-> the document and the platform only — no independent rail share, so the platform
-> alone could reconstruct. `create_intent()` also defaults to split-key. Prefer
-> **End-Cell** above when independence from the platform matters. `verify_intent()`
-> handles all share models automatically.
+> **Simpler 2-share option:** `create_intent()` defaults to split-key — the key
+> is split between the document and the platform only, with no independent rail
+> share, so the platform alone could reconstruct. Prefer **End-Cell** above when
+> independence from the platform matters. `verify_intent()` handles all share
+> models automatically.
 
 ### Placing the QR on a document (`embed_qr`)
 
@@ -149,7 +151,7 @@ model (the server never decides whether a document is "still good").
 The same `valid_from` / `valid_until` keyword arguments are accepted by
 `create_intent_batch` (per-item) and `create_selective_intent`.
 
-### Split-key intents (Patent C) — the default
+### Split-key intents (Patent C) — the `create_intent` default (2-share)
 
 All documents created with SDK v1.1+ use split-key by default: the AES
 key is split into two XOR shares — Share A is returned to the caller
