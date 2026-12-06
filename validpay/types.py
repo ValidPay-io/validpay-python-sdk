@@ -37,7 +37,8 @@ class VerifyIntentResult:
 
     Attributes:
         intent_id: The ``vp_*`` identifier echoed by the API.
-        payload: The decrypted payload, as parsed JSON (typically a dict).
+        payload: The decrypted payload, as parsed JSON (typically a dict);
+            for a file seal, the original file's bytes (see file_content_type).
         issuer: Display name of the issuer that registered the intent.
         issuer_verified: Whether the issuer's identity has been verified
             by ValidPay.
@@ -71,3 +72,6 @@ class VerifyIntentResult:
     # ``{"platform": str, "platform_level": "domain"|"business"}`` — else None.
     verification_level: Optional[str] = None
     delegated_by: Optional[dict] = None
+    # A file seal (create_file_intent, or a dashboard seal): ``payload`` is
+    # the original file's bytes and this is its MIME type; None otherwise.
+    file_content_type: Optional[str] = None

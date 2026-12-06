@@ -16,6 +16,7 @@ from .crypto import (
     combine_key_shares,
     compute_commitment_hash,
     decrypt,
+    decrypt_bytes,
     decrypt_fields,
     encrypt,
     encrypt_bytes,
@@ -469,15 +470,22 @@ class ValidPayClient:
 
         # M-5: pass the reconstructed AAD for v2 intents so altered metadata
         # fails the GCM tag check.
-        decrypted = decrypt(data["encrypted_payload"], key, _aad_for(data))
+        decrypted_bytes = decrypt_bytes(data["encrypted_payload"], key, _aad_for(data))
 
-        try:
-            payload = json.loads(decrypted)
-        except json.JSONDecodeError as exc:
-            raise ValidPayError(
-                "invalid_payload",
-                "Decrypted payload is not valid JSON",
-            ) from exc
+        # Second reader on the kits (item 4): a file seal (create_file_intent,
+        # or the dashboard) carries file metadata; its payload is the original
+        # file's bytes, returned as they are (a PDF is not UTF-8 or JSON).
+        is_file = data.get("file_content_type") is not None or data.get("file_size_bytes") is not None
+        if is_file:
+            payload: Any = decrypted_bytes
+        else:
+            try:
+                payload = json.loads(decrypted_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValidPayError(
+                    "invalid_payload",
+                    "Decrypted payload is not valid JSON",
+                ) from exc
 
         valid_from_str = data.get("valid_from")
         valid_until_str = data.get("valid_until")
@@ -496,6 +504,7 @@ class ValidPayClient:
             valid_from=valid_from_str,
             valid_until=valid_until_str,
             time_lock_status=time_lock_status,
+            file_content_type=data.get("file_content_type") if is_file else None,
         )
 
     def create_split_key_intent(self, *args: Any, **kwargs: Any) -> CreateIntentResult:

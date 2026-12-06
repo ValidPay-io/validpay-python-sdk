@@ -1000,3 +1000,40 @@ def test_validity_window_without_a_time_zone_is_refused():
     with pytest.raises(ValidPayError) as err:
         client.create_intent(document_type="t", payload={}, valid_from="2026-08-01T00:00:00")
     assert err.value.code == "invalid_argument"
+
+
+def test_verify_intent_returns_the_original_file_of_a_file_seal():
+    """Second reader on the kits (item 4): a file seal's payload is the
+    original file (a PDF is neither UTF-8 nor JSON); verify_intent returns
+    its bytes and MIME type, as the README promises."""
+    from validpay import encrypt_bytes
+
+    real_key = generate_key()
+    original = b"%PDF-1.7\n\xff\xfe\x00 a binary file \x80"
+    blob = encrypt_bytes(original, real_key)
+    session = _FakeSession([
+        _FakeResponse(200, {
+            "intent_id": "vp_file_1",
+            "encrypted_payload": blob,
+            "status": "active",
+            "file_content_type": "application/pdf",
+            "file_size_bytes": len(original),
+        }),
+    ])
+    client = ValidPayClient(api_key="unused", base_url="https://api.example.test", session=session)
+    result = client.verify_intent(retrieval_id="vp_file_1", key=real_key)
+    assert result.payload == original
+    assert result.file_content_type == "application/pdf"
+
+
+def test_verify_intent_non_json_payload_without_file_metadata_is_invalid_payload():
+    real_key = generate_key()
+    from validpay import encrypt_bytes
+
+    session = _FakeSession([
+        _FakeResponse(200, {"intent_id": "vp_x", "encrypted_payload": encrypt_bytes(b"\xff\x00", real_key), "status": "active"}),
+    ])
+    client = ValidPayClient(api_key="unused", base_url="https://api.example.test", session=session)
+    with pytest.raises(ValidPayError) as err:
+        client.verify_intent(retrieval_id="vp_x", key=real_key)
+    assert err.value.code == "invalid_payload"
