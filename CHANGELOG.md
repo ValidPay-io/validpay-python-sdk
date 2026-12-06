@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `file_content_type`) for a file seal.
 - The validity window is sent as the API accepts it: UTC, ending in `Z`.
 - `parse_verify_url()` keeps a `+` in the key.
+- **A seal whose answer carries no anti-fake code now raises**
+  `ValidPayError("qr_mac_missing")`, naming the sealed `retrieval_id` (revoke
+  it and seal again), instead of returning a result whose verify URL would
+  stop opening.
+- `ValidPayError.details` never carries key material: pieces, fragments and
+  signatures are shown as `"[withheld]"`.
 - QR stamping works on pypdf 7 (the page is stamped through the writer).
 - `__version__` now reports the package version (it said 1.5.0 in 1.6.0).
 
