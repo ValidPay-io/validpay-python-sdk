@@ -105,3 +105,24 @@ def test_rail_404_409_fail_closed():
         fetch_rail_piece(_Session(_Resp({}, 404)), "https://rail.test", spki, INTENT, 5)
     with pytest.raises(ValidPayError, match="revoked"):
         fetch_rail_piece(_Session(_Resp({}, 409)), "https://rail.test", spki, INTENT, 5)
+
+
+def test_an_error_never_carries_a_key_piece():
+    """Second reader on the kits: a malformed rail answer is raised with its
+    body as details, but the key piece and signatures are withheld."""
+    priv, spki = _make_key()
+    body = _signed(priv, holder="platform")
+    with pytest.raises(ValidPayError) as err:
+        fetch_rail_piece(_Session(_Resp(body)), "https://rail.test", spki, INTENT, 5)
+    assert err.value.details["holder"] == "platform"
+    assert err.value.details["piece"] == "[withheld]"
+    assert err.value.details["sig"] == "[withheld]"
+    assert PIECE not in repr(err.value.details)
+
+
+def test_error_details_withhold_key_material_at_any_depth():
+    e = ValidPayError(
+        "missing_fragment", "x",
+        details={"pieces": {"platform": "AAAA"}, "nested": [{"fragment_b": "BBBB", "ok": 1}], "intent_id": "vp_1"},
+    )
+    assert e.details == {"pieces": "[withheld]", "nested": [{"fragment_b": "[withheld]", "ok": 1}], "intent_id": "vp_1"}
