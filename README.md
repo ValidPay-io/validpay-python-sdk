@@ -21,7 +21,7 @@ sealed with one can be verified with the other.
 pip install validpay
 ```
 
-Requires Python 3.9+. Optional extras: `validpay[pdf]` to stamp the QR onto a
+Requires Python 3.10+. Optional extras: `validpay[pdf]` to stamp the QR onto a
 PDF, `validpay[binding]` for the picture-hash helper.
 
 ## Quick start
@@ -182,6 +182,7 @@ history = client.get_revocation_history("vp_abc123def456")
 - Documents sealed with older versions still verify with `verify_intent()`
   (and `verify_selective_intent()` for per-field ones).
 - The offline cache (`OfflineCache`) is removed.
+- Python 3.10 or newer is required (3.9 reached its end of life in October 2025).
 
 ## API
 

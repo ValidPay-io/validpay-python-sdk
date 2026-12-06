@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_split_key_intent()`, `create_selective_intent()`,
   `create_intent_batch()`, and `create_bound_intent(split_key=...,
   selective_disclosure=...)`. Documents sealed with them still verify.
+- Support for Python 3.9 (end of life since October 2025): 1.7.0 needs Python
+  3.10 or newer.
 - The `check21/` folder and internal reference numbers in two module headers.
 - Earlier entries below use words ValidPay no longer uses for the product
   (for example "patent", "blind", "split-key"); they are kept as history.

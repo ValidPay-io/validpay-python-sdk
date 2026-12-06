@@ -81,3 +81,11 @@ def test_the_shipped_sources_use_approved_words():
         text = f.read_text(encoding="utf-8")
         for pat in BANNED:
             assert not re.search(pat, text, re.I), f"{f.name}: {pat}"
+
+
+def test_the_python_floor_is_the_same_everywhere():
+    toml = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert 'requires-python = ">=3.10"' in toml
+    assert "Python :: 3.9" not in toml
+    assert "Requires Python 3.10+." in readme
