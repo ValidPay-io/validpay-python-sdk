@@ -57,3 +57,6 @@ validpay = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# pypdf announces removals as DeprecationWarnings one major ahead (pypdf 7
+# removed merging into a reader-owned page). Fail the tests on them.
+filterwarnings = ["error::DeprecationWarning:pypdf"]

@@ -235,11 +235,11 @@ def embed_qr(
     overlay_buf.seek(0)
 
     overlay = pypdf.PdfReader(overlay_buf)
-    writer = pypdf.PdfWriter()
-    for i, page in enumerate(reader.pages):
-        if i == idx:
-            page.merge_page(overlay.pages[0])
-        writer.add_page(page)
+    # pypdf 7: a page must belong to a writer before it is changed (merging
+    # into a reader's page was removed). Clone the document into the writer,
+    # then stamp the writer's own page.
+    writer = pypdf.PdfWriter(clone_from=io.BytesIO(pdf_bytes))
+    writer.pages[idx].merge_page(overlay.pages[0])
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
