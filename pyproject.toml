@@ -50,7 +50,7 @@ Changelog = "https://github.com/ValidPay-io/validpay-python-sdk/blob/main/CHANGE
 
 [tool.setuptools.packages.find]
 include = ["validpay*"]
-exclude = ["tests*", "check21*"]
+exclude = ["tests*"]
 
 [tool.setuptools.package-data]
 validpay = ["py.typed"]

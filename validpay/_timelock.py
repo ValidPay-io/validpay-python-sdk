@@ -1,4 +1,4 @@
-"""Time-Locked Verification helpers (Patent D, MILU-PAT-004).
+"""Time-Locked Verification helpers (validity window).
 
 Pure-stdlib utilities for parsing ISO-8601 validity windows, validating
 ordering, and computing client-side enforcement status. The server stores

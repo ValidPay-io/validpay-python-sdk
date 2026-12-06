@@ -30,7 +30,6 @@ from .crypto import (
     combine_key_pieces,
 )
 from .errors import ValidPayError
-from .offline import OfflineCache, OfflineVerifyResult
 from .pdf import (
     MIN_RECOMMENDED_QR_PT,
     QrPlacement,
@@ -65,8 +64,6 @@ __all__ = [
     "compute_binding_hash",
     "compare_binding_hashes",
     "BindingComparisonResult",
-    "OfflineCache",
-    "OfflineVerifyResult",
     "QrPlacement",
     "ResolvedQrRect",
     "MIN_RECOMMENDED_QR_PT",
