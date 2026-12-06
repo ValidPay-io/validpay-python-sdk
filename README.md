@@ -230,6 +230,10 @@ Every SDK and API error is a `ValidPayError` with `code` (for example
 `qr_mac_invalid`, `retired`), `status` (the HTTP status, when the API
 answered) and `details`.
 
+`qr_mac_missing` means the API sealed the document but returned no anti-fake
+code, so no working verify URL can be built: revoke that `retrieval_id`
+(given in `details`) and seal again.
+
 ### Low-level crypto
 
 ```python

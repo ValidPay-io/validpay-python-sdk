@@ -240,11 +240,18 @@ class ValidPayClient:
         # The anti-fake code is issued ONCE, here; the document does not open
         # without it, so it must reach the caller.
         qr_mac = data.get("qr_mac") if isinstance(data, dict) else None
-        return CreateIntentResult(
-            retrieval_id=retrieval_id,
-            key=share_a,
-            qr_mac=qr_mac if isinstance(qr_mac, str) and qr_mac else None,
-        )
+        # Second reader on the kits: an End-Cell 201 without the code would
+        # give a verify URL with no ?m=, which stops opening once the rail
+        # requires the code. Fail loudly instead of returning that result.
+        if not isinstance(qr_mac, str) or not _QR_MAC_RE.match(qr_mac):
+            raise ValidPayError(
+                "qr_mac_missing",
+                f"The API sealed {retrieval_id} but returned no anti-fake code (qr_mac), so no "
+                "verify URL can be built for it. Revoke it (revoke_intent) and seal again; if "
+                "this repeats, contact ValidPay support.",
+                details={"retrieval_id": retrieval_id},
+            )
+        return CreateIntentResult(retrieval_id=retrieval_id, key=share_a, qr_mac=qr_mac)
 
     def create_file_intent(
         self,

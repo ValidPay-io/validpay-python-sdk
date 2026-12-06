@@ -122,7 +122,7 @@ def test_create_intent_encrypts_locally_and_never_sends_key():
 
 def test_create_intent_sends_on_behalf_of_for_delegation():
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_d", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_d", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(
         api_key="test_key", base_url="https://api.example.test", session=session
@@ -162,7 +162,7 @@ def test_verify_surfaces_verification_level_and_delegated_by():
 
 def test_base_url_trailing_slash_is_stripped():
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_x", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_x", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(
         api_key="k",
@@ -290,7 +290,7 @@ def test_create_intent_batch_rejects_malformed_items():
 
 def test_create_intent_sends_commitment_hash_over_ciphertext():
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_h", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_h", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
 
@@ -781,7 +781,7 @@ def _iso_in(seconds: int) -> str:
 
 def test_create_intent_with_time_lock():
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_tl_1", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_tl_1", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
     vf = _iso_in(60)
@@ -814,7 +814,7 @@ def test_create_intent_time_lock_validation():
 
 def test_create_intent_with_only_valid_from():
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_tl_2", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_tl_2", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
     vf = _iso_in(60)
@@ -826,7 +826,7 @@ def test_create_intent_with_only_valid_from():
 
 def test_create_intent_with_only_valid_until():
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_tl_3", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_tl_3", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
     vu = _iso_in(3600)
@@ -838,7 +838,7 @@ def test_create_intent_with_only_valid_until():
 
 def test_create_intent_without_time_lock():
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_tl_4", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_tl_4", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
     client.create_intent(document_type="check", payload={"a": 1})
@@ -1037,3 +1037,20 @@ def test_verify_intent_non_json_payload_without_file_metadata_is_invalid_payload
     with pytest.raises(ValidPayError) as err:
         client.verify_intent(retrieval_id="vp_x", key=real_key)
     assert err.value.code == "invalid_payload"
+
+
+@pytest.mark.parametrize("bad", [None, "", "short", "has spaces in it!"])
+def test_a_seal_without_its_anti_fake_code_fails_loudly(bad):
+    """Second reader on the kits: an End-Cell 201 without a valid qr_mac
+    would give a verify URL with no ?m=, which stops opening once the rail
+    requires the code. The kit raises, naming the sealed id, instead."""
+    body = {"retrieval_id": "vp_nomac", "status": "active"}
+    if bad is not None:
+        body["qr_mac"] = bad
+    session = _FakeSession([_FakeResponse(201, body)])
+    client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
+    with pytest.raises(ValidPayError) as err:
+        client.create_intent(document_type="check", payload={"a": 1})
+    assert err.value.code == "qr_mac_missing"
+    assert "vp_nomac" in str(err.value)
+    assert err.value.details == {"retrieval_id": "vp_nomac"}
