@@ -89,3 +89,13 @@ def test_the_python_floor_is_the_same_everywhere():
     assert 'requires-python = ">=3.10"' in toml
     assert "Python :: 3.9" not in toml
     assert "Requires Python 3.10+." in readme
+
+
+def test_the_readme_says_a_revoked_document_raises_intent_revoked():
+    """verify_intent raises intent_revoked for a revoked document
+    (test_client.py::test_verify_intent_revoked_raises_intent_revoked); the
+    README must not say the answer comes back with status "revoked"."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "intent_revoked" in readme
+    assert not re.search(r"answer\s+says\s+`revoked`", readme)
+    assert '"active" or "revoked"' not in readme

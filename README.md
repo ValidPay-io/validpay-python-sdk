@@ -51,7 +51,7 @@ verification = client.verify_intent(
 print(verification.payload)          # the decrypted dict
 print(verification.issuer)           # "Acme Corp"
 print(verification.issuer_verified)  # True once Acme's business is verified
-print(verification.status)           # "active" or "revoked"
+print(verification.status)           # "active" (a revoked document raises; see Revocation)
 ```
 
 ### The anti-fake code (`qr_mac`)
@@ -160,13 +160,22 @@ result = client.create_intent(
 
 ### Revocation
 
-An issuer can revoke or reinstate a document. A revoked document's verify
-answer says `revoked` and carries no document.
+An issuer can revoke or reinstate a document. Verifying a revoked document
+raises `ValidPayError` with code `intent_revoked`; its message carries the
+issuer's reason, and no document is returned.
 
 ```python
 client.revoke_intent("vp_abc123def456", reason="Replaced by INV-1043")
 client.reinstate_intent("vp_abc123def456", reason="Revoked by mistake")
 history = client.get_revocation_history("vp_abc123def456")
+
+from validpay import ValidPayError
+
+try:
+    client.verify_intent(retrieval_id, key, qr_mac=qr_mac)
+except ValidPayError as exc:
+    if exc.code == "intent_revoked":
+        print("Revoked:", exc.message)
 ```
 
 ## Upgrading from 1.6
