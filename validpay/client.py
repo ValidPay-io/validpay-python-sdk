@@ -8,6 +8,7 @@ from urllib.parse import quote
 import requests
 
 from ._timelock import compute_time_lock_status as _compute_time_lock_status
+from ._timelock import to_api_time as _to_api_time
 from ._timelock import validate_time_lock as _validate_time_lock
 from .crypto import (
     build_aad,
@@ -191,6 +192,10 @@ class ValidPayClient:
     ) -> CreateIntentResult:
         if not document_type:
             raise ValidPayError("invalid_argument", "document_type is required")
+        # Second reader on the kits: the API accepts only ...Z times; the
+        # same converted value is bound into the encryption below.
+        valid_from = _to_api_time(valid_from)
+        valid_until = _to_api_time(valid_until)
         _validate_time_lock(valid_from, valid_until)
 
         holders = holders or ["keyhalve", "platform"]

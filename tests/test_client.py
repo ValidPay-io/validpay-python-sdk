@@ -771,6 +771,8 @@ def test_verify_selective_intent_invalid_role_raises():
 
 from datetime import datetime, timedelta, timezone
 
+from validpay._timelock import to_api_time
+
 
 def _iso_in(seconds: int) -> str:
     """Build an ISO-8601 UTC timestamp ``seconds`` from now (negative = past)."""
@@ -792,8 +794,8 @@ def test_create_intent_with_time_lock():
     )
     assert result.retrieval_id == "vp_tl_1"
     sent = json.loads(session.calls[0]["data"])
-    assert sent["valid_from"] == vf
-    assert sent["valid_until"] == vu
+    assert sent["valid_from"] == to_api_time(vf)  # sent as ...Z (the API refuses +00:00)
+    assert sent["valid_until"] == to_api_time(vu)
 
 
 def test_create_intent_time_lock_validation():
@@ -818,7 +820,7 @@ def test_create_intent_with_only_valid_from():
     vf = _iso_in(60)
     client.create_intent(document_type="check", payload={"a": 1}, valid_from=vf)
     sent = json.loads(session.calls[0]["data"])
-    assert sent["valid_from"] == vf
+    assert sent["valid_from"] == to_api_time(vf)  # sent as ...Z (the API refuses +00:00)
     assert "valid_until" not in sent
 
 
@@ -830,7 +832,7 @@ def test_create_intent_with_only_valid_until():
     vu = _iso_in(3600)
     client.create_intent(document_type="check", payload={"a": 1}, valid_until=vu)
     sent = json.loads(session.calls[0]["data"])
-    assert sent["valid_until"] == vu
+    assert sent["valid_until"] == to_api_time(vu)
     assert "valid_from" not in sent
 
 
@@ -969,3 +971,32 @@ def test_verify_split_key_intent_time_lock():
     assert result.valid_until == vu
 
 
+
+
+def test_validity_window_is_sent_as_the_api_accepts_it_ending_in_z():
+    """Second reader on the kits (item 3): the API refuses '+00:00' times
+    (400 invalid_body). The client sends UTC, whole milliseconds, ending in
+    Z, and binds that same value into the encryption."""
+    session = _FakeSession([
+        _FakeResponse(201, {"retrieval_id": "vp_abc123def456", "status": "active", "qr_mac": "AbCd12-_"}),
+    ])
+    client = ValidPayClient(api_key="test_key", base_url="https://api.example.test", session=session)
+    result = client.create_intent(
+        document_type="certificate_of_insurance",
+        payload={"policy": "GL-1001"},
+        valid_from="2026-08-01T00:00:00.123456+00:00",
+        valid_until="2027-08-01T07:30:00-05:00",
+    )
+    sent = json.loads(session.calls[0]["data"])
+    assert sent["valid_from"] == "2026-08-01T00:00:00.123Z"
+    assert sent["valid_until"] == "2027-08-01T12:30:00.000Z"
+    full_key = combine_key_pieces(result.key, [p["piece"] for p in sent["pieces"]])
+    aad = build_aad("certificate_of_insurance", sent["valid_from"], sent["valid_until"])
+    assert json.loads(decrypt(sent["encrypted_payload"], full_key, aad)) == {"policy": "GL-1001"}
+
+
+def test_validity_window_without_a_time_zone_is_refused():
+    client = ValidPayClient(api_key="test_key", base_url="https://api.example.test", session=_FakeSession([]))
+    with pytest.raises(ValidPayError) as err:
+        client.create_intent(document_type="t", payload={}, valid_from="2026-08-01T00:00:00")
+    assert err.value.code == "invalid_argument"

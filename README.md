@@ -137,6 +137,10 @@ verified = client.verify_intent(result.retrieval_id, result.key, qr_mac=result.q
 print(verified.time_lock_status)  # "valid", "not_yet_valid" or "expired"
 ```
 
+Pass any ISO-8601 time with a time zone, or an aware `datetime`. The kit
+sends it the way the API accepts it: UTC, whole milliseconds, ending in `Z`
+(`2026-08-01T00:00:00.000Z`). A time without a zone is refused.
+
 The window is bound to the encrypted document, so it cannot be changed after
 sealing. The SDK returns the document whatever the status; your application
 decides what to do with a `not_yet_valid` or `expired` result.
