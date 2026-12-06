@@ -99,3 +99,14 @@ def test_the_readme_says_a_revoked_document_raises_intent_revoked():
     assert "intent_revoked" in readme
     assert not re.search(r"answer\s+says\s+`revoked`", readme)
     assert '"active" or "revoked"' not in readme
+
+
+def test_the_changelog_uses_approved_words_and_no_internal_notes():
+    """Second reader on the kits (item 2): CHANGELOG.md ships in the sdist
+    (MANIFEST.in), so it follows the same rule, history included, and says
+    nothing internal about who decides publishing."""
+    assert "include CHANGELOG.md" in (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    flat = re.sub(r"\s+", " ", text)
+    for pat in BANNED + [r"only ever sees", r"\bMike\b", r"publishing is on"]:
+        assert not re.search(pat, flat, re.I), f"CHANGELOG.md: {pat}"
