@@ -18,6 +18,17 @@ class CreateIntentResult:
 
     retrieval_id: str
     key: str
+    # The one-time anti-fake code the KeyHalve rail issues when the document
+    # is sealed. The verify URL must carry it (``?m=``) or the document does
+    # not open; it is never issued again. ``None`` only on a rail that
+    # predates anti-fake codes.
+    qr_mac: Optional[str] = None
+
+    def verify_url(self, base_url: str = "https://verify.keyhalve.com") -> str:
+        """The URL the QR encodes: ``<base>/verify/<id>?m=<qr_mac>#key=<key>``."""
+        from .pdf import build_verify_url
+
+        return build_verify_url(self.retrieval_id, self.key, base_url=base_url, qr_mac=self.qr_mac)
 
 
 @dataclass(frozen=True)

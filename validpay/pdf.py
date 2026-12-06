@@ -23,10 +23,11 @@ dependencies — use them directly if you render PDFs with a different library.
 from __future__ import annotations
 
 import io
+import re
 import warnings
 from dataclasses import dataclass
-from typing import Tuple
-from urllib.parse import quote
+from typing import Optional, Tuple
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from .errors import ValidPayError
 
@@ -77,24 +78,69 @@ def _to_base64url(b64: str) -> str:
     return b64.replace("+", "-").replace("/", "_").rstrip("=")
 
 
+def _from_base64url(key: str) -> str:
+    """base64url (as a verify link carries it) -> standard padded base64.
+    Idempotent for standard base64."""
+    std = key.replace("-", "+").replace("_", "/")
+    return std + "=" * (-len(std) % 4)
+
+
+QR_MAC_RE = re.compile(r"^[A-Za-z0-9_-]{8,16}$")
+
+
 def build_verify_url(
     retrieval_id: str,
     key: str,
     base_url: str = "https://verify.keyhalve.com",
+    *,
+    qr_mac: Optional[str] = None,
 ) -> str:
-    """Build the canonical verify URL the QR encodes::
+    """Build the verify URL the QR encodes::
 
-        <base_url>/verify/<retrieval_id>#key=<base64url(key)>
+        <base_url>/verify/<retrieval_id>?m=<qr_mac>#key=<base64url(key)>
 
-    The key rides in the URL FRAGMENT (``#key=``), which browsers never send
-    to any server.
+    ``qr_mac`` is the document's one-time anti-fake code from the seal
+    result (``CreateIntentResult.qr_mac``); without it the document does not
+    open. The key rides in the URL FRAGMENT (``#key=``), which browsers never
+    send to any server.
     """
     if not retrieval_id:
         raise ValidPayError("invalid_argument", "retrieval_id is required")
     if not key:
         raise ValidPayError("invalid_argument", "key is required")
+    if qr_mac is not None and not QR_MAC_RE.match(qr_mac):
+        raise ValidPayError(
+            "invalid_argument",
+            "qr_mac must be the seal result's qr_mac (8-16 characters of A-Z a-z 0-9 _ -)",
+        )
     base = base_url.rstrip("/")
-    return f"{base}/verify/{quote(retrieval_id, safe='')}#key={_to_base64url(key)}"
+    query = f"?m={quote(qr_mac, safe='')}" if qr_mac else ""
+    return f"{base}/verify/{quote(retrieval_id, safe='')}{query}#key={_to_base64url(key)}"
+
+
+@dataclass(frozen=True)
+class ParsedVerifyUrl:
+    """The parts of a scanned verify URL that :meth:`ValidPayClient.verify_intent` needs."""
+
+    retrieval_id: str
+    key: str
+    qr_mac: Optional[str]
+
+
+def parse_verify_url(url: str) -> ParsedVerifyUrl:
+    """Split a scanned verify URL into ``retrieval_id``, ``key`` (standard
+    base64) and ``qr_mac``, ready for ``verify_intent(retrieval_id, key,
+    qr_mac=qr_mac)``."""
+    parts = urlsplit(url)
+    segs = [s for s in parts.path.split("/") if s]
+    if len(segs) < 2 or segs[-2] != "verify":
+        raise ValidPayError("invalid_argument", "not a ValidPay verify URL (expected .../verify/<id>)")
+    frag = dict(parse_qsl(parts.fragment))
+    key = frag.get("key")
+    if not key:
+        raise ValidPayError("invalid_argument", "the verify URL has no #key=")
+    qr_mac = dict(parse_qsl(parts.query)).get("m")
+    return ParsedVerifyUrl(retrieval_id=unquote(segs[-1]), key=_from_base64url(key), qr_mac=qr_mac or None)
 
 
 def resolve_qr_rect(

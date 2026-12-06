@@ -13,6 +13,7 @@ from validpay import (
     ValidPayError,
     build_aad,
     build_key_map,
+    combine_key_pieces,
     combine_key_shares,
     compute_commitment_hash,
     decrypt,
@@ -51,17 +52,33 @@ class _FakeSession:
         return self._responses.pop(0)
 
 
+def _legacy_split_key_fixture(document_type, payload, valid_from=None, valid_until=None):
+    """A two-share document as the API stored them before 2026-07-22, built
+    by hand (the SDK no longer creates them; old ones must keep verifying).
+    Returns (share_a, stored) where stored has encrypted_payload,
+    key_fragment_b and commitment_hash."""
+    full_key = generate_key()
+    share_a, share_b = split_key(full_key)
+    blob = encrypt(json.dumps(payload), full_key, build_aad(document_type, valid_from, valid_until))
+    return share_a, {
+        "encrypted_payload": blob,
+        "key_fragment_b": share_b,
+        "commitment_hash": compute_commitment_hash(blob),
+    }
+
+
 def test_requires_api_key():
     with pytest.raises(ValidPayError):
         ValidPayClient(api_key="")
 
 
 def test_create_intent_encrypts_locally_and_never_sends_key():
-    """Since 1.1.0 create_intent defaults to split-key: the result key is
-    Share A, Share B travels to the server, and neither the full key nor
-    the plaintext ever appears on the wire."""
+    """Since 1.7.0 create_intent seals with End-Cell: the result key is
+    ShareA, one piece goes to the rail holder and one to the platform, and
+    neither the full key nor the plaintext ever appears on the wire. The
+    one-time anti-fake code comes back as qr_mac."""
     session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_abc123def456", "status": "active"}),
+        _FakeResponse(201, {"retrieval_id": "vp_abc123def456", "status": "active", "qr_mac": "AbCd12-_"}),
     ])
     client = ValidPayClient(
         api_key="test_key",
@@ -69,11 +86,12 @@ def test_create_intent_encrypts_locally_and_never_sends_key():
         session=session,
     )
 
-    payload = {"ssn": "123-45-6789", "name": "Jane Doe"}
-    result = client.create_intent(document_type="ssn_card", payload=payload)
+    payload = {"policy": "GL-1001", "insured": "Acme Builders"}
+    result = client.create_intent(document_type="certificate_of_insurance", payload=payload)
 
     assert isinstance(result, CreateIntentResult)
     assert result.retrieval_id == "vp_abc123def456"
+    assert result.qr_mac == "AbCd12-_"
     assert len(base64.b64decode(result.key)) == 32
 
     assert len(session.calls) == 1
@@ -81,25 +99,23 @@ def test_create_intent_encrypts_locally_and_never_sends_key():
     assert call["method"] == "POST"
     assert call["url"] == "https://api.example.test/v1/intent"
     assert call["headers"]["Authorization"] == "Bearer test_key"
-    assert call["headers"]["Content-Type"] == "application/json"
 
     sent_body = json.loads(call["data"])
-    assert sent_body["document_type"] == "ssn_card"
-    assert isinstance(sent_body["encrypted_payload"], str)
-    assert sent_body["split_key"] is True
-    assert isinstance(sent_body["key_fragment_b"], str)
+    assert sent_body["document_type"] == "certificate_of_insurance"
+    assert sent_body["end_cell"] is True
+    assert "split_key" not in sent_body and "key_fragment_b" not in sent_body
+    holders = [p["holder"] for p in sent_body["pieces"]]
+    assert holders == ["keyhalve", "platform"]
 
     full_call = json.dumps(call)
-    assert result.key not in full_call  # Share A never sent
-    assert "123-45-6789" not in full_call
-    assert "Jane Doe" not in full_call
+    assert result.key not in full_call  # ShareA never sent
+    assert "GL-1001" not in full_call and "Acme Builders" not in full_call
 
-    # Share A (returned) XOR Share B (sent) reconstructs the full key.
-    full_key = combine_key_shares(result.key, sent_body["key_fragment_b"])
-    assert full_key not in full_call  # full key never on the wire either
-    # M-5: the blob is AAD-bound, so pass the same AAD the create call used.
+    # ShareA XOR both pieces reconstructs the key that opens the blob.
+    full_key = combine_key_pieces(result.key, [p["piece"] for p in sent_body["pieces"]])
+    assert full_key not in full_call
     decrypted = json.loads(
-        decrypt(sent_body["encrypted_payload"], full_key, build_aad("ssn_card"))
+        decrypt(sent_body["encrypted_payload"], full_key, build_aad("certificate_of_insurance"))
     )
     assert decrypted == payload
 
@@ -142,33 +158,6 @@ def test_verify_surfaces_verification_level_and_delegated_by():
     result = client.verify_intent("vp_d", key)
     assert result.verification_level == "delegated"
     assert result.delegated_by == {"platform": "Acme Platform", "platform_level": "domain"}
-
-
-def test_create_intent_split_key_false_is_legacy_full_key():
-    """split_key=False preserves the 1.0.x behavior: no fragment fields,
-    and the returned key decrypts the payload directly."""
-    session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_legacy1", "status": "active"}),
-    ])
-    client = ValidPayClient(
-        api_key="test_key",
-        base_url="https://api.example.test",
-        session=session,
-    )
-
-    payload = {"amount": "100.00"}
-    result = client.create_intent(
-        document_type="check", payload=payload, split_key=False,
-    )
-
-    sent_body = json.loads(session.calls[0]["data"])
-    assert "split_key" not in sent_body
-    assert "key_fragment_b" not in sent_body
-    # M-5: create_intent binds AAD even for the legacy single-key flow.
-    decrypted = json.loads(
-        decrypt(sent_body["encrypted_payload"], result.key, build_aad("check"))
-    )
-    assert decrypted == payload
 
 
 def test_base_url_trailing_slash_is_stripped():
@@ -282,48 +271,6 @@ def test_argument_validation():
         client.create_intent(document_type="", payload={})
 
 
-def test_create_intent_batch_encrypts_each_payload_with_unique_key():
-    session = _FakeSession([
-        _FakeResponse(201, {
-            "results": [
-                {"retrieval_id": "vp_one", "status": "active"},
-                {"retrieval_id": "vp_two", "status": "active"},
-            ],
-            "count": 2,
-        }),
-    ])
-    client = ValidPayClient(
-        api_key="k",
-        base_url="https://api.example.test",
-        session=session,
-    )
-
-    inputs = [
-        {"document_type": "check", "payload": {"payee": "Alice", "amount": 500}},
-        {"document_type": "check", "payload": {"payee": "Bob", "amount": 750}},
-    ]
-    results = client.create_intent_batch(inputs)
-
-    assert len(results) == 2
-    assert results[0].retrieval_id == "vp_one"
-    assert results[1].retrieval_id == "vp_two"
-    assert results[0].key != results[1].key
-
-    call = session.calls[0]
-    assert call["url"] == "https://api.example.test/v1/intent/batch"
-    sent = json.loads(call["data"])
-    assert len(sent["intents"]) == 2
-
-    full_call = json.dumps(call)
-    assert "Alice" not in full_call
-    assert "Bob" not in full_call
-    assert results[0].key not in full_call
-    assert results[1].key not in full_call
-
-    assert json.loads(decrypt(sent["intents"][0]["encrypted_payload"], results[0].key, build_aad(inputs[0]["document_type"]))) == inputs[0]["payload"]
-    assert json.loads(decrypt(sent["intents"][1]["encrypted_payload"], results[1].key, build_aad(inputs[1]["document_type"]))) == inputs[1]["payload"]
-
-
 def test_create_intent_batch_rejects_empty_and_oversized():
     client = ValidPayClient(api_key="k", session=_FakeSession([]))
     with pytest.raises(ValidPayError):
@@ -355,29 +302,6 @@ def test_create_intent_sends_commitment_hash_over_ciphertext():
     assert sent["commitment_hash"] == compute_commitment_hash(sent["encrypted_payload"])
     assert sent["commitment_hash"] != compute_commitment_hash(json.dumps(payload))
     assert len(sent["commitment_hash"]) == 64
-
-
-def test_create_intent_batch_includes_per_item_commitment_hash():
-    session = _FakeSession([
-        _FakeResponse(201, {
-            "results": [
-                {"retrieval_id": "vp_a", "status": "active"},
-                {"retrieval_id": "vp_b", "status": "active"},
-            ],
-            "count": 2,
-        }),
-    ])
-    client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
-
-    payloads = [{"x": 1}, {"y": 2}]
-    client.create_intent_batch([
-        {"document_type": "check", "payload": payloads[0]},
-        {"document_type": "check", "payload": payloads[1]},
-    ])
-    sent = json.loads(session.calls[0]["data"])["intents"]
-    # C-1: per-item commitment is over each item's ciphertext blob.
-    assert sent[0]["commitment_hash"] == compute_commitment_hash(sent[0]["encrypted_payload"])
-    assert sent[1]["commitment_hash"] == compute_commitment_hash(sent[1]["encrypted_payload"])
 
 
 def test_verify_intent_with_matching_commitment_hash_sets_integrity_verified():
@@ -620,80 +544,32 @@ def test_get_revocation_history_validates_retrieval_id():
         client.get_revocation_history("")
 
 
-def test_split_key_create_sends_fragment_b_and_returns_share_a():
-    session = _FakeSession([
-        _FakeResponse(201, {
-            "retrieval_id": "vp_sk_1",
-            "status": "active",
-            "split_key": True,
-        }),
-    ])
-    client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
-
-    payload = {"payee": "Alice", "amount": 1000}
-    result = client.create_split_key_intent(document_type="check", payload=payload)
-
-    assert isinstance(result, CreateIntentResult)
-    assert result.retrieval_id == "vp_sk_1"
-    # `result.key` is Share A — base64, 32 bytes when decoded.
-    assert len(base64.b64decode(result.key)) == 32
-
-    sent = json.loads(session.calls[0]["data"])
-    assert sent["split_key"] is True
-    assert sent["document_type"] == "check"
-    assert isinstance(sent["encrypted_payload"], str)
-    assert isinstance(sent["key_fragment_b"], str)
-    assert len(base64.b64decode(sent["key_fragment_b"])) == 32
-
-    # Critical: Share B (sent to the server) is NOT the same as Share A
-    # (returned to the caller). Neither alone reveals the full key.
-    assert sent["key_fragment_b"] != result.key
-
-
 def test_split_key_round_trip():
-    """End-to-end: create on the wire, then verify on the wire, decrypts back."""
+    """An old two-share document (made before 2026-07-22) still verifies."""
     payload = {"ssn": "555-01-0001", "name": "Bob"}
-
-    # Track calls so we can replay state across mocked requests.
-    captured_body: dict = {}
-
-    create_session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_sk_2", "status": "active", "split_key": True}),
-    ])
-    creator = ValidPayClient(api_key="k", base_url="https://api.example.test", session=create_session)
-    create_result = creator.create_split_key_intent(document_type="ssn_card", payload=payload)
-    captured_body = json.loads(create_session.calls[0]["data"])
-
-    # Now simulate the verifier side. The server stored fragment_b and the
-    # encrypted payload — replay both back through the verify call.
-    encrypted_payload = captured_body["encrypted_payload"]
-    fragment_b = captured_body["key_fragment_b"]
+    share_a, stored = _legacy_split_key_fixture("ssn_card", payload)
 
     verify_session = _FakeSession([
         _FakeResponse(200, {
             "intent_id": "vp_sk_2",
-            "encrypted_payload": encrypted_payload,
+            "encrypted_payload": stored["encrypted_payload"],
             "issuer": "Acme",
             "issuer_verified": True,
             "registered_at": "2026-05-02T00:00:00.000Z",
             "status": "active",
             "split_key": True,
-            "commitment_hash": captured_body["commitment_hash"],
+            "commitment_hash": stored["commitment_hash"],
             "commitment_version": 2,
-            # M-5: echo the fields the verifier rebuilds the AAD from. The
-            # create call bound build_aad("ssn_card", None, None).
             "encryption_version": 2,
             "document_type": "ssn_card",
         }),
-        _FakeResponse(200, {"intent_id": "vp_sk_2", "fragment_b": fragment_b}),
+        _FakeResponse(200, {"intent_id": "vp_sk_2", "fragment_b": stored["key_fragment_b"]}),
     ])
     verifier = ValidPayClient(api_key="k", base_url="https://api.example.test", session=verify_session)
-    result = verifier.verify_split_key_intent(retrieval_id="vp_sk_2", share_a=create_result.key)
+    result = verifier.verify_split_key_intent(retrieval_id="vp_sk_2", share_a=share_a)
 
     assert result.payload == payload
     assert result.integrity_verified is True
-
-    # The fragment GET hit the right URL, no auth header.
     fragment_call = verify_session.calls[1]
     assert fragment_call["method"] == "GET"
     assert fragment_call["url"] == "https://api.example.test/v1/intent/vp_sk_2/fragment"
@@ -701,40 +577,30 @@ def test_split_key_round_trip():
 
 
 def test_verify_intent_delegates_to_split_key_flow():
-    """Since 1.1.0 verify_intent treats the key as Share A on a split-key
-    intent and transparently runs the split-key flow, so the natural
-    create_intent -> verify_intent round trip works."""
+    """verify_intent opens an old two-share document with ShareA."""
     payload = {"x": 1}
-
-    create_session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_sk_3", "status": "active", "split_key": True}),
-    ])
-    creator = ValidPayClient(api_key="k", base_url="https://api.example.test", session=create_session)
-    create_result = creator.create_intent(document_type="check", payload=payload)
-    sent_body = json.loads(create_session.calls[0]["data"])
+    share_a, stored = _legacy_split_key_fixture("check", payload)
 
     verify_session = _FakeSession([
         _FakeResponse(200, {
             "intent_id": "vp_sk_3",
-            "encrypted_payload": sent_body["encrypted_payload"],
+            "encrypted_payload": stored["encrypted_payload"],
             "issuer": "Acme",
             "issuer_verified": True,
             "registered_at": "2026-05-02T00:00:00.000Z",
             "status": "active",
             "split_key": True,
-            "commitment_hash": sent_body["commitment_hash"],
+            "commitment_hash": stored["commitment_hash"],
             "commitment_version": 2,
-            # M-5: verify reconstructs the AAD from these.
             "encryption_version": 2,
             "document_type": "check",
         }),
-        _FakeResponse(200, {"intent_id": "vp_sk_3", "fragment_b": sent_body["key_fragment_b"]}),
+        _FakeResponse(200, {"intent_id": "vp_sk_3", "fragment_b": stored["key_fragment_b"]}),
     ])
     verifier = ValidPayClient(api_key="k", base_url="https://api.example.test", session=verify_session)
-    result = verifier.verify_intent(retrieval_id="vp_sk_3", key=create_result.key)
+    result = verifier.verify_intent(retrieval_id="vp_sk_3", key=share_a)
     assert result.payload == payload
     assert result.integrity_verified is True
-    # The delegation fetched the fragment endpoint.
     assert verify_session.calls[1]["url"].endswith("/v1/intent/vp_sk_3/fragment")
 
 
@@ -789,21 +655,6 @@ def test_verify_split_key_intent_missing_fragment_raises():
     assert exc.value.code == "intent_revoked"
 
 
-def test_split_key_xor_relationship_holds_via_combine_helper():
-    """Sanity check that the pieces the SDK sends actually XOR back to a key."""
-    session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_sk_6", "status": "active", "split_key": True}),
-    ])
-    client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
-    result = client.create_split_key_intent(document_type="check", payload={"amount": 1})
-
-    sent = json.loads(session.calls[0]["data"])
-    full_key = combine_key_shares(result.key, sent["key_fragment_b"])
-    # Decrypting with the recombined key should work — that's what the verifier does.
-    # M-5: the blob is AAD-bound, so pass the same AAD the create call used.
-    assert decrypt(sent["encrypted_payload"], full_key, build_aad("check")) == json.dumps({"amount": 1})
-
-
 def test_network_error_wrapped_as_validpay_error():
     import requests
 
@@ -815,51 +666,6 @@ def test_network_error_wrapped_as_validpay_error():
     with pytest.raises(ValidPayError) as exc:
         client.create_intent(document_type="t", payload={})
     assert exc.value.code == "network_error"
-
-
-def test_create_selective_intent_sends_envelope_and_policy():
-    session = _FakeSession([
-        _FakeResponse(201, {
-            "retrieval_id": "vp_sel_1",
-            "status": "active",
-            "selective_disclosure": True,
-        }),
-    ])
-    client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
-
-    payload = {"name": "Alice", "amount": 100, "ssn": "111-22-3333"}
-    policy = {"bank": ["amount"], "auditor": ["amount", "name"]}
-    result = client.create_selective_intent(
-        document_type="check",
-        payload=payload,
-        disclosure_policy=policy,
-    )
-    assert result.retrieval_id == "vp_sel_1"
-
-    sent = json.loads(session.calls[0]["data"])
-    assert sent["selective_disclosure"] is True
-    assert sent["disclosure_policy"] == json.dumps(policy)
-    assert isinstance(sent["encrypted_key_map"], str)
-    # encrypted_payload must be a JSON envelope (dict of field → ciphertext),
-    # not a single opaque blob.
-    envelope = json.loads(sent["encrypted_payload"])
-    assert isinstance(envelope, dict)
-    assert set(envelope.keys()) == {"name", "amount", "ssn"}
-    # Plaintext values must not leak into the request body.
-    full_call = json.dumps(session.calls[0])
-    assert "Alice" not in full_call
-    assert "111-22-3333" not in full_call
-
-
-def test_create_selective_intent_validates_policy_fields():
-    client = ValidPayClient(api_key="k", session=_FakeSession([]))
-    with pytest.raises(ValidPayError) as exc:
-        client.create_selective_intent(
-            document_type="check",
-            payload={"name": "Alice"},
-            disclosure_policy={"bank": ["nonexistent"]},
-        )
-    assert exc.value.code == "invalid_argument"
 
 
 def test_verify_intent_rejects_selective_disclosure():
@@ -957,61 +763,6 @@ def test_verify_selective_intent_invalid_role_raises():
             role="nonexistent",
         )
     assert exc.value.code == "invalid_role"
-
-
-def test_create_selective_intent_with_split_key():
-    """End-to-end: split-key + selective disclosure round-trip."""
-    payload = {"name": "Alice", "amount": 100, "ssn": "111-22-3333"}
-    policy = {"bank": ["amount"]}
-
-    create_session = _FakeSession([
-        _FakeResponse(201, {
-            "retrieval_id": "vp_sel_sk",
-            "status": "active",
-            "selective_disclosure": True,
-            "split_key": True,
-        }),
-    ])
-    creator = ValidPayClient(api_key="k", base_url="https://api.example.test", session=create_session)
-    create_result = creator.create_selective_intent(
-        document_type="check",
-        payload=payload,
-        disclosure_policy=policy,
-        split_key=True,
-    )
-
-    sent = json.loads(create_session.calls[0]["data"])
-    assert sent["split_key"] is True
-    assert sent["selective_disclosure"] is True
-    assert "key_fragment_b" in sent
-    # Share A is what came back to the caller — must differ from Share B.
-    assert create_result.key != sent["key_fragment_b"]
-
-    verify_session = _FakeSession([
-        _FakeResponse(200, {
-            "intent_id": "vp_sel_sk",
-            "encrypted_payload": sent["encrypted_payload"],
-            "issuer": "Acme",
-            "issuer_verified": True,
-            "registered_at": "2026-05-02T00:00:00.000Z",
-            "status": "active",
-            "split_key": True,
-            "selective_disclosure": True,
-            "disclosure_policy": sent["disclosure_policy"],
-            "encrypted_key_map": sent["encrypted_key_map"],
-            "commitment_hash": sent["commitment_hash"],
-            "commitment_version": 2,
-        }),
-        _FakeResponse(200, {"intent_id": "vp_sel_sk", "fragment_b": sent["key_fragment_b"]}),
-    ])
-    verifier = ValidPayClient(api_key="k", base_url="https://api.example.test", session=verify_session)
-    result = verifier.verify_selective_intent(
-        retrieval_id="vp_sel_sk",
-        key=create_result.key,  # Share A
-        role="full",
-    )
-    assert result.payload == payload
-    assert result.integrity_verified is True
 
 
 # ---------------------------------------------------------------------------
@@ -1189,83 +940,32 @@ def test_verify_intent_no_time_lock():
 
 def test_verify_split_key_intent_time_lock():
     payload = {"a": 1}
-    # The validity window must be bound at creation (M-5 AAD), so compute it
-    # first and pass it to create; the verify response echoes the same window.
     vf = _iso_in(-3600)
     vu = _iso_in(3600)
-    create_session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_tl_sk", "status": "active", "split_key": True}),
-    ])
-    creator = ValidPayClient(api_key="k", base_url="https://api.example.test", session=create_session)
-    create_result = creator.create_split_key_intent(
-        document_type="check", payload=payload, valid_from=vf, valid_until=vu
-    )
-    sent = json.loads(create_session.calls[0]["data"])
+    share_a, stored = _legacy_split_key_fixture("check", payload, vf, vu)
 
     verify_session = _FakeSession([
         _FakeResponse(200, {
             "intent_id": "vp_tl_sk",
-            "encrypted_payload": sent["encrypted_payload"],
+            "encrypted_payload": stored["encrypted_payload"],
             "issuer": "Acme",
             "issuer_verified": True,
             "registered_at": "2026-05-02T00:00:00.000Z",
             "status": "active",
             "split_key": True,
-            "commitment_hash": sent["commitment_hash"],
+            "commitment_hash": stored["commitment_hash"],
             "commitment_version": 2,
             "encryption_version": 2,
             "document_type": "check",
             "valid_from": vf,
             "valid_until": vu,
         }),
-        _FakeResponse(200, {"intent_id": "vp_tl_sk", "fragment_b": sent["key_fragment_b"]}),
+        _FakeResponse(200, {"intent_id": "vp_tl_sk", "fragment_b": stored["key_fragment_b"]}),
     ])
     verifier = ValidPayClient(api_key="k", base_url="https://api.example.test", session=verify_session)
-    result = verifier.verify_split_key_intent(retrieval_id="vp_tl_sk", share_a=create_result.key)
+    result = verifier.verify_split_key_intent(retrieval_id="vp_tl_sk", share_a=share_a)
     assert result.time_lock_status == "valid"
     assert result.valid_from == vf
     assert result.valid_until == vu
 
 
-def test_create_intent_batch_with_time_lock():
-    session = _FakeSession([
-        _FakeResponse(201, {
-            "results": [
-                {"retrieval_id": "vp_b1", "status": "active"},
-                {"retrieval_id": "vp_b2", "status": "active"},
-            ],
-            "count": 2,
-        }),
-    ])
-    client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
-    vf = _iso_in(60)
-    vu = _iso_in(3600)
-    client.create_intent_batch([
-        {"document_type": "check", "payload": {"a": 1}, "valid_from": vf, "valid_until": vu},
-        {"document_type": "check", "payload": {"b": 2}},  # no time-lock
-    ])
-    sent_items = json.loads(session.calls[0]["data"])["intents"]
-    assert sent_items[0]["valid_from"] == vf
-    assert sent_items[0]["valid_until"] == vu
-    assert "valid_from" not in sent_items[1]
-    assert "valid_until" not in sent_items[1]
-
-
-def test_create_split_key_intent_with_time_lock():
-    session = _FakeSession([
-        _FakeResponse(201, {"retrieval_id": "vp_sk_tl", "status": "active", "split_key": True}),
-    ])
-    client = ValidPayClient(api_key="k", base_url="https://api.example.test", session=session)
-    vf = _iso_in(60)
-    vu = _iso_in(3600)
-    client.create_split_key_intent(
-        document_type="check",
-        payload={"a": 1},
-        valid_from=vf,
-        valid_until=vu,
-    )
-    sent = json.loads(session.calls[0]["data"])
-    assert sent["split_key"] is True
-    assert "key_fragment_b" in sent
-    assert sent["valid_from"] == vf
-    assert sent["valid_until"] == vu

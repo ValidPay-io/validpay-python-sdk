@@ -35,7 +35,9 @@ from .pdf import (
     MIN_RECOMMENDED_QR_PT,
     QrPlacement,
     ResolvedQrRect,
+    ParsedVerifyUrl,
     build_verify_url,
+    parse_verify_url,
     embed_qr,
     resolve_qr_rect,
 )
@@ -69,6 +71,8 @@ __all__ = [
     "ResolvedQrRect",
     "MIN_RECOMMENDED_QR_PT",
     "build_verify_url",
+    "parse_verify_url",
+    "ParsedVerifyUrl",
     "resolve_qr_rect",
     "embed_qr",
 ]

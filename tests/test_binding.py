@@ -176,45 +176,33 @@ class TestClientBinding:
             assert sent_payload["_binding_threshold"] == 10
 
     def test_create_bound_intent_with_split_key(self):
-        from unittest.mock import patch, MagicMock
-        from validpay import ValidPayClient
+        """Retired option: the API seals only with End-Cell since 2026-07-22."""
+        from validpay import ValidPayClient, ValidPayError
 
         client = ValidPayClient(api_key="test_key")
-        img = _make_test_image()
-
-        with patch.object(client, "create_split_key_intent") as mock_create:
-            mock_create.return_value = MagicMock(
-                retrieval_id="vp_test123",
-                key="dGVzdGtleQ==",
-            )
+        with pytest.raises(ValidPayError) as exc:
             client.create_bound_intent(
                 document_type="check",
                 payload={"amount": 100},
-                binding_zone_image=img,
+                binding_zone_image=_make_test_image(),
                 split_key=True,
             )
-            mock_create.assert_called_once()
+        assert exc.value.code == "retired"
 
     def test_create_bound_intent_with_selective_disclosure(self):
-        from unittest.mock import patch, MagicMock
-        from validpay import ValidPayClient
+        """Retired option: per-field seals are not End-Cell seals."""
+        from validpay import ValidPayClient, ValidPayError
 
         client = ValidPayClient(api_key="test_key")
-        img = _make_test_image()
-
-        with patch.object(client, "create_selective_intent") as mock_create:
-            mock_create.return_value = MagicMock(
-                retrieval_id="vp_test123",
-                key="dGVzdGtleQ==",
-            )
+        with pytest.raises(ValidPayError) as exc:
             client.create_bound_intent(
                 document_type="check",
                 payload={"amount": 100},
-                binding_zone_image=img,
+                binding_zone_image=_make_test_image(),
                 selective_disclosure=True,
                 disclosure_policy={"bank": ["amount"]},
             )
-            mock_create.assert_called_once()
+        assert exc.value.code == "retired"
 
     def test_verify_binding_matches_same_image(self):
         from validpay import ValidPayClient
