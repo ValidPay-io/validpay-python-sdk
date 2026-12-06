@@ -135,8 +135,15 @@ def parse_verify_url(url: str) -> ParsedVerifyUrl:
     segs = [s for s in parts.path.split("/") if s]
     if len(segs) < 2 or segs[-2] != "verify":
         raise ValidPayError("invalid_argument", "not a ValidPay verify URL (expected .../verify/<id>)")
-    frag = dict(parse_qsl(parts.fragment))
-    key = frag.get("key")
+    # Second reader on the kits (item 5): the fragment is read WITHOUT
+    # plus-decoding (parse_qsl turns "+" into a space, which broke a key in
+    # standard base64); "%2B" and the like are still unquoted.
+    key = None
+    for pair in parts.fragment.split("&"):
+        name, sep, value = pair.partition("=")
+        if sep and name == "key":
+            key = unquote(value)
+            break
     if not key:
         raise ValidPayError("invalid_argument", "the verify URL has no #key=")
     qr_mac = dict(parse_qsl(parts.query)).get("m")
