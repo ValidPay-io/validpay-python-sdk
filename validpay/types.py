@@ -59,7 +59,7 @@ class VerifyIntentResult:
     registered_at: str
     status: str
     integrity_verified: bool
-    # Time-Locked Verification (Patent D). All None for intents with no
+    # Validity window. All None for intents with no
     # validity window. ``time_lock_status`` is "valid", "not_yet_valid", or
     # "expired" when a window exists.
     valid_from: Optional[str] = None

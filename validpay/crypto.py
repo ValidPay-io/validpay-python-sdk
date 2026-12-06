@@ -119,7 +119,7 @@ def compute_commitment_hash(ciphertext_b64: str) -> str:
     on the public verify endpoint without creating a confirmation oracle:
     SHA-256(plaintext) over a low-entropy structured document (a check, an
     SSN card) can be brute-forced offline to recover contents without the
-    key, which broke the "we cannot read your documents" promise (Prompt 097
+    key, which would let anyone holding the stored copy read it (Prompt 097
     C-1). The commitment still proves the server hasn't swapped the blob
     between issuance and verification — the verifier recomputes
     SHA-256(ciphertext) and compares.
@@ -231,7 +231,7 @@ def build_aad(
 ) -> str:
     """Canonical AAD for AES-GCM metadata binding (Prompt 097 M-5).
 
-    Binds ``document_type`` and the validity window so a blind/compromised
+    Binds ``document_type`` and the validity window so a compromised
     server cannot silently alter them (e.g. change "check" to "other"). The
     output MUST be byte-identical across every SDK and the website verifier,
     so:
@@ -263,7 +263,7 @@ def _epoch_ms(iso: str | None) -> int | None:
 
 
 def encrypt_fields(payload: dict, generate_key_fn=None) -> tuple[dict, dict]:
-    """Encrypt each field in payload separately (Selective Field Disclosure, Patent E).
+    """Encrypt each field in payload separately (per-field encryption of documents sealed before 2026-07-22).
 
     Args:
         payload: Dict of field_name → value (values will be JSON-serialized).

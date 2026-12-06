@@ -73,3 +73,11 @@ def test_the_reported_version_is_the_package_version():
     toml = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     version = re.search(r'^version = "([^"]+)"', toml, re.M).group(1)
     assert validpay.__version__ == version
+
+
+def test_the_shipped_sources_use_approved_words():
+    # The wheel ships validpay/*.py; their docstrings and comments are public too.
+    for f in _package_sources():
+        text = f.read_text(encoding="utf-8")
+        for pat in BANNED:
+            assert not re.search(pat, text, re.I), f"{f.name}: {pat}"

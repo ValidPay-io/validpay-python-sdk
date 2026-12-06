@@ -2,7 +2,7 @@
 
 Pure-stdlib utilities for parsing ISO-8601 validity windows, validating
 ordering, and computing client-side enforcement status. The server stores
-the timestamps but never reads them; all decisions live here.
+the timestamps without acting on them; all decisions live here.
 """
 from __future__ import annotations
 

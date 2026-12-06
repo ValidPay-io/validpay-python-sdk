@@ -307,7 +307,7 @@ class ValidPayClient:
         )
 
     def _fetch_fragment_b(self, retrieval_id: str) -> str:
-        """Fetch Share B from the public fragment endpoint (Patent C)."""
+        """Fetch Share B of an old two-share document from the public fragment endpoint."""
         fragment_data = self._request(
             "GET",
             f"/v1/intent/{quote(retrieval_id, safe='')}/fragment",
@@ -402,7 +402,7 @@ class ValidPayClient:
                 details=data,
             )
 
-        # Blind Revocation (Patent H). Revoked intents return status="revoked"
+        # Revocation. Revoked intents return status="revoked"
         # with encrypted_payload=null — refuse to decrypt anything and surface
         # the revocation context to the caller.
         if data.get("status") == "revoked" or not data.get("encrypted_payload"):
@@ -423,7 +423,7 @@ class ValidPayClient:
                 },
             )
 
-        # Selective Field Disclosure (Patent E). Per-field encryption uses a
+        # Per-field documents (sealed before 2026-07-22). Per-field encryption uses a
         # different envelope shape; verify_intent can't decrypt it.
         if data.get("selective_disclosure"):
             raise ValidPayError(
@@ -432,7 +432,7 @@ class ValidPayClient:
                 "Use verify_selective_intent(retrieval_id, key, role) instead of verify_intent().",
             )
 
-        # Split-Key Verification (Patent C). Since 1.1.0 split-key is the
+        # Old two-share documents (sealed before 2026-07-22): until then two-share was the
         # default issue path, so the key the caller holds is Share A —
         # fetch Share B from the fragment endpoint and XOR-combine, so
         # create_intent -> verify_intent round-trips keep working.
@@ -508,7 +508,7 @@ class ValidPayClient:
         retrieval_id: str,
         share_a: str,
     ) -> VerifyIntentResult:
-        """Verify a split-key intent by combining Share A with the API's Share B.
+        """Verify an old two-share document by combining Share A with the API's Share B.
 
         Steps: fetch the intent → reject if revoked → fetch Share B from the
         fragment endpoint → XOR-combine to reconstruct the full key → decrypt
@@ -607,7 +607,7 @@ class ValidPayClient:
 
         Args:
             retrieval_id: The vp_* identifier.
-            key: The master key (or Share A for split-key intents) from the QR code.
+            key: The master key (or Share A for old two-share documents) from the QR code.
             role: The verifier's role. "full" decrypts everything. Other roles see
                 only their authorized fields; unauthorized fields are "[REDACTED]".
 
