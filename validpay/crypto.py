@@ -207,6 +207,14 @@ def decrypt_bytes(blob: str, key: str, aad: str | None = None) -> bytes:
     aad_bytes = aad.encode("utf-8") if aad else None
     try:
         return aesgcm.decrypt(iv, ciphertext + auth_tag, aad_bytes)
+    except InvalidTag:
+        pass
+    # A document sealed on the ValidPay dashboard is stored as
+    # iv || ciphertext || tag (WebCrypto's order); the website's verifier
+    # tries both orders, and so does this kit. This kit keeps WRITING
+    # iv || tag || ciphertext, which every kit reads.
+    try:
+        return aesgcm.decrypt(iv, buf[_IV_BYTES:], aad_bytes)
     except InvalidTag as exc:
         raise ValidPayError(
             "decryption_failed",
