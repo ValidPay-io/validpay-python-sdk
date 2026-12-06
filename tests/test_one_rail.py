@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 from typing import Any, List
 
@@ -228,6 +229,10 @@ def test_result_type_keeps_old_two_field_construction_working():
     assert r.qr_mac is None
 
 
+@pytest.mark.skipif(
+    not all(importlib.util.find_spec(m) is not None for m in ("qrcode", "reportlab", "pypdf", "PIL")),
+    reason="validpay[pdf] extras not installed",
+)
 def test_embed_qr_puts_the_anti_fake_code_in_the_qr(monkeypatch):
     import io
 
