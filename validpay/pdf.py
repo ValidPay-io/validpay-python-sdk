@@ -185,6 +185,7 @@ def embed_qr(
     key: str,
     placement: QrPlacement,
     *,
+    qr_mac: Optional[str] = None,
     base_url: str = "https://verify.keyhalve.com",
     error_correction: str = "M",
     margin: int = 2,
@@ -202,7 +203,11 @@ def embed_qr(
         sealed = embed_qr(
             data, res.retrieval_id, res.key,
             QrPlacement(anchor="bottom-right", x=36, y=36, width=90),
+            qr_mac=res.qr_mac,
         )
+
+    ``qr_mac`` is the seal result's one-time anti-fake code; without it the
+    QR does not open the document.
     """
     if not pdf_bytes:
         raise ValidPayError("invalid_argument", "pdf_bytes must be non-empty")
@@ -226,7 +231,7 @@ def embed_qr(
             f"error_correction must be one of {tuple(ec_map)}, got {error_correction!r}",
         )
 
-    url = build_verify_url(retrieval_id, key, base_url)
+    url = build_verify_url(retrieval_id, key, base_url, qr_mac=qr_mac)
     qr = qrcode.QRCode(error_correction=ec_map[error_correction], border=margin)
     qr.add_data(url)
     qr.make(fit=True)

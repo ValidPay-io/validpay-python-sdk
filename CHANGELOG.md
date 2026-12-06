@@ -5,6 +5,43 @@ All notable changes to the ValidPay Python SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - unreleased (prepared; publishing is on Mike's word)
+
+### Changed
+
+- **`create_intent()` and `create_file_intent()` seal with End-Cell by
+  default** (the three-way key split). The API has refused the old
+  single-key and two-share seals since 2026-07-22, so 1.6.0's defaults could
+  not seal a document.
+- **The anti-fake code is kept.** The seal result carries `qr_mac`, the
+  one-time code the KeyHalve rail issues at sealing; the verify URL must carry
+  it (`?m=`) or the document does not open. `CreateIntentResult.verify_url()`,
+  `build_verify_url(..., qr_mac=)` and `embed_qr(..., qr_mac=)` put it there.
+- `verify_intent(..., qr_mac=)` sends the code to the rail and checks the
+  rail's content binding against the encrypted copy received. The rail's
+  verdicts on the code surface as `qr_mac_required` / `qr_mac_invalid`.
+- `verify_intent` accepts the base64url key a verify link carries.
+- QR stamping works on pypdf 7 (the page is stamped through the writer).
+- `__version__` now reports the package version (it said 1.5.0 in 1.6.0).
+
+### Added
+
+- `parse_verify_url()` reads the id, key and anti-fake code from a scanned
+  verify URL.
+
+### Removed
+
+- The offline cache (`OfflineCache`, `OfflineVerifyResult`): it kept its key
+  beside the data, could not check current documents, and offline
+  verification is not a ValidPay feature.
+- Retired, raising `ValidPayError("retired")`: the `split_key` argument,
+  `create_split_key_intent()`, `create_selective_intent()`,
+  `create_intent_batch()`, and `create_bound_intent(split_key=...,
+  selective_disclosure=...)`. Documents sealed with them still verify.
+- The `check21/` folder and internal reference numbers in two module headers.
+- Earlier entries below use words ValidPay no longer uses for the product
+  (for example "patent", "blind", "split-key"); they are kept as history.
+
 ## [1.6.0] - 2026-07-02
 
 ### Added

@@ -226,3 +226,22 @@ def test_a_garbled_binding_never_degrades_to_custody_only():
 def test_result_type_keeps_old_two_field_construction_working():
     r = CreateIntentResult(retrieval_id="vp_a", key="k")
     assert r.qr_mac is None
+
+
+def test_embed_qr_puts_the_anti_fake_code_in_the_qr(monkeypatch):
+    import io
+
+    import qrcode
+    from reportlab.pdfgen import canvas
+
+    from validpay import QrPlacement, embed_qr
+
+    seen = []
+    real_add = qrcode.QRCode.add_data
+    monkeypatch.setattr(qrcode.QRCode, "add_data", lambda self, data, *a, **k: (seen.append(data), real_add(self, data, *a, **k))[1])
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792))
+    c.showPage()
+    c.save()
+    embed_qr(buf.getvalue(), "vp_q", "a" * 44, QrPlacement(x=36, y=36, width=90), qr_mac=MAC)
+    assert seen and f"/verify/vp_q?m={MAC}#key=" in seen[0]

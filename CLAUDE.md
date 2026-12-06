@@ -8,11 +8,11 @@ python -m pytest        # test suite
 python -m build         # package
 ```
 
-## API shape — the one thing to know
-🔴 `create_intent()` still defaults to the **legacy** creation path. For 3-of-3 **End-Cell** issuance — which the API now requires for new seals — call **`create_end_cell_intent()`**. This is the most common integration mistake with this SDK; examples and documentation must use the End-Cell call.
+## API shape: the one thing to know
+`create_intent()` seals with **End-Cell** (3-of-3) and returns `qr_mac`, the one-time anti-fake code. The verify URL must carry it (`?m=`): use `result.verify_url()` or `embed_qr(..., qr_mac=...)`. Verifiers pass it as `verify_intent(..., qr_mac=...)`; `parse_verify_url()` reads it from a scanned URL.
 
 ## Versions
-`main` and PyPI are both at **1.6.0**. The default-path change above is expected in 1.7.0; until it ships, do not describe `create_intent()` as End-Cell.
+PyPI is at **1.6.0** (whose defaults the API refuses). `main` carries **1.7.0**, prepared and not published: publishing is the maintainer's decision.
 
 ## Notes for agents working in this repo
 
