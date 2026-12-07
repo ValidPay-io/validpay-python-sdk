@@ -73,7 +73,7 @@ def test_requires_api_key():
 
 
 def test_create_intent_encrypts_locally_and_never_sends_key():
-    """Since 1.7.0 create_intent seals with End-Cell: the result key is
+    """Since 2.0.0 create_intent seals with End-Cell: the result key is
     ShareA, one piece goes to the rail holder and one to the platform, and
     neither the full key nor the plaintext ever appears on the wire. The
     one-time anti-fake code comes back as qr_mac."""

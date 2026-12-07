@@ -8,7 +8,7 @@ share(s) (from the ValidPay API) and ShareA (the QR key).
 The pinned key ships with the SDK, not fetched at runtime: a hijacked rail or
 DNS path then produces a signature that fails the pinned check.
 
-Since 1.7.0 (a port of the Node kit's rail client):
+Since 2.0.0 (a port of the Node kit's rail client):
 - the document's anti-fake code (``qr_mac``, the verify URL's ``?m=``) is sent
   to the rail; a document sealed with one does not open without it, and the
   rail's two refusals surface as ``qr_mac_required`` / ``qr_mac_invalid``,

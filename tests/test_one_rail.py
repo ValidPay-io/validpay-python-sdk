@@ -1,4 +1,4 @@
-"""1.7.0: the one-rail kit (VP-052, VP-196).
+"""2.0.0: the one-rail kit (VP-052, VP-196).
 
 - create_intent / create_file_intent seal with End-Cell and return the
   one-time anti-fake code (qr_mac); the verify URL carries it.

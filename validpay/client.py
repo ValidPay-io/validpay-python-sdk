@@ -118,7 +118,7 @@ class ValidPayClient:
     ) -> CreateIntentResult:
         """Encrypt ``payload`` locally and seal it with the ValidPay API.
 
-        Since 1.7.0 this seals with **End-Cell**, the 3-of-3 key split: the
+        Since 2.0.0 this seals with **End-Cell**, the 3-of-3 key split: the
         AES-256 key is split into three mandatory XOR pieces. ShareA is
         returned as ``key`` (it goes in the QR), one piece goes to the KeyHalve
         rail and one to the ValidPay platform. No single party can unseal it
@@ -385,7 +385,7 @@ class ValidPayClient:
         Args:
             retrieval_id: The ``vp_*`` id.
             key: ShareA from the QR, in standard base64 or the base64url form
-                a verify link carries (both are accepted since 1.7.0).
+                a verify link carries (both are accepted since 2.0.0).
             qr_mac: The verify URL's ``?m=`` anti-fake code. Documents sealed
                 with one do not open without it. ``parse_verify_url()`` gives
                 all three values from a scanned URL.

@@ -5,7 +5,25 @@ All notable changes to the ValidPay Python SDK will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.7.0] - unreleased
+## [2.0.0] - unreleased
+
+**Upgrading from 1.6.0 (breaking): what to change.**
+- Use Python 3.10 or newer.
+- Every seal now splits the key three ways (End-Cell). Put the one-time
+  anti-fake code in the verify URL: `result.verify_url()`, or
+  `build_verify_url(retrieval_id, key, qr_mac=result.qr_mac)`. A link without
+  it does not open.
+- Stop passing `split_key` and stop calling `create_split_key_intent()`,
+  `create_selective_intent()` and `create_intent_batch()`: they now raise
+  `ValidPayError("retired")`. Call `create_intent()` (or
+  `create_file_intent()`) instead.
+- Remove `OfflineCache` and `OfflineVerifyResult` from your code: verify
+  with `verify_intent()`.
+- Send validity times with a time zone (a time without one is refused).
+- Handle `qr_mac_missing` on a seal (revoke that document and seal again)
+  and `rail_binding_missing` on a verify (treat the document as not
+  genuine).
+- Documents sealed before keep verifying; nothing to change for them.
 
 ### Changed
 
@@ -53,11 +71,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_split_key_intent()`, `create_selective_intent()`,
   `create_intent_batch()`, and `create_bound_intent(split_key=...,
   selective_disclosure=...)`. Documents sealed with them still verify.
-- Support for Python 3.9 (end of life since October 2025): 1.7.0 needs Python
+- Support for Python 3.9 (end of life since October 2025): 2.0.0 needs Python
   3.10 or newer.
 - The `check21/` folder and internal reference numbers in two module headers.
-- The entries below are reworded in today's terms; what each release did is
-  unchanged.
+
+### Packaging
+
+- The licence is declared as the SPDX expression `MIT` (setuptools 77 or
+  newer builds the package).
+
+The entries below are reworded in today's terms; what each release did is
+unchanged.
 
 ## [1.6.0] - 2026-07-02
 
@@ -183,7 +207,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Chain-of-custody tracking** — verification event audit log via the API.
 - **Revocation** — revoke/reinstate intents without decrypting the payload.
 - **A local cache** (`OfflineCache`) with staleness tracking and revocation
-  sync (removed in 1.7.0).
+  sync (removed in 2.0.0).
 - **Batch intent creation** — create up to 100 intents in a single API call.
 - **115 automated tests** across 4 test modules.
 
