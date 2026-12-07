@@ -1054,3 +1054,29 @@ def test_a_seal_without_its_anti_fake_code_fails_loudly(bad):
     assert err.value.code == "qr_mac_missing"
     assert "vp_nomac" in str(err.value)
     assert err.value.details == {"retrieval_id": "vp_nomac"}
+
+
+@pytest.mark.parametrize("flag, required", [(True, True), (False, False), (None, False)])
+def test_verify_intent_requires_the_rail_binding_exactly_when_the_api_says_so(monkeypatch, flag, required):
+    """rail_binding (ValidPay Command, 12-07): the API's own answer decides
+    whether the rail must answer content-bound (sig_v 2)."""
+    import validpay.client as client_mod
+
+    seen = {}
+
+    def fake_rail(*args, **kwargs):
+        seen.update(kwargs)
+        raise ValidPayError("stop_here", "captured")
+
+    monkeypatch.setattr(client_mod, "fetch_rail_piece", fake_rail)
+    intent = {"intent_id": "vp_rb", "encrypted_payload": encrypt("{}", generate_key()), "status": "active", "end_cell": True}
+    if flag is not None:
+        intent["rail_binding"] = flag
+    session = _FakeSession([
+        _FakeResponse(200, intent),
+        _FakeResponse(200, {"intent_id": "vp_rb", "end_cell": True, "holders": ["platform"], "pieces": {"platform": generate_key()}}),
+    ])
+    client = ValidPayClient(api_key="unused", base_url="https://api.example.test", session=session)
+    with pytest.raises(ValidPayError):
+        client.verify_intent(retrieval_id="vp_rb", key=generate_key(), qr_mac="AbCd12-_")
+    assert seen["require_binding"] is required

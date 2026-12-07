@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ValidPayError("qr_mac_missing")`, naming the sealed `retrieval_id` (revoke
   it and seal again), instead of returning a result whose verify URL would
   stop opening.
+- When the API marks a document `rail_binding: true` (its rail piece was
+  deposited content-bound), `verify_intent` requires the rail's content-bound
+  signature (`sig_v` 2) and refuses a v1-only or stripped rail answer with
+  `rail_binding_missing`. Documents without the flag keep the older rule.
 - `ValidPayError.details` never carries key material: pieces, fragments and
   signatures are shown as `"[withheld]"`.
 - QR stamping works on pypdf 7 (the page is stamped through the writer).

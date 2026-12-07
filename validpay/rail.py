@@ -64,8 +64,17 @@ def fetch_rail_piece(
     timeout: float,
     expected_commitment_hex: Optional[str] = None,
     qr_mac: Optional[str] = None,
+    require_binding: bool = False,
 ) -> str:
-    """Fetch + verify ``B_keyhalve``. Raises (fails closed) on any failure."""
+    """Fetch + verify ``B_keyhalve``. Raises (fails closed) on any failure.
+
+    ``require_binding``: the API says the document's rail piece was deposited
+    with its content commitment (``rail_binding: true`` on the intent), so the
+    rail's answer MUST carry the content-bound signature (``sig_v`` 2,
+    ``commitment``, ``commitment_sig``); a v1-only or stripped answer is
+    refused (``rail_binding_missing``). A stripped rail answer cannot change
+    the API's own answer, so this is what makes a stripped binding detectable.
+    """
     base = rail_base_url.rstrip("/")
     mac_query = f"?m={quote(qr_mac, safe='')}" if qr_mac is not None else ""
     try:
@@ -129,6 +138,12 @@ def fetch_rail_piece(
     # Content binding (additive): if the answer claims it in ANY way, enforce
     # all of it, so a stripped or garbled binding never degrades quietly.
     claims_binding = sig_v == 2 or "commitment" in data or "commitment_sig" in data
+    if require_binding and (sig_v != 2 or "commitment" not in data or "commitment_sig" not in data):
+        raise ValidPayError(
+            "rail_binding_missing",
+            "This document was sealed with a content-bound rail piece, but the rail's answer "
+            "carries no content binding. Treat this document as not genuine.",
+        )
     if claims_binding:
         commitment = data.get("commitment")
         commitment_sig = data.get("commitment_sig")

@@ -465,6 +465,9 @@ class ValidPayClient:
                 self._timeout,
                 expected_commitment_hex=compute_commitment_hash(data["encrypted_payload"]),
                 qr_mac=qr_mac,
+                # The API's own answer: this document's rail piece was deposited
+                # content-bound, so the rail must answer with sig_v 2.
+                require_binding=data.get("rail_binding") is True,
             )
             key = combine_key_pieces(key, [*platform_pieces, rail_piece])
         elif data.get("split_key"):
