@@ -105,3 +105,68 @@ def test_rail_404_409_fail_closed():
         fetch_rail_piece(_Session(_Resp({}, 404)), "https://rail.test", spki, INTENT, 5)
     with pytest.raises(ValidPayError, match="revoked"):
         fetch_rail_piece(_Session(_Resp({}, 409)), "https://rail.test", spki, INTENT, 5)
+
+
+def test_an_error_never_carries_a_key_piece():
+    """Second reader on the kits: a malformed rail answer is raised with its
+    body as details, but the key piece and signatures are withheld."""
+    priv, spki = _make_key()
+    body = _signed(priv, holder="platform")
+    with pytest.raises(ValidPayError) as err:
+        fetch_rail_piece(_Session(_Resp(body)), "https://rail.test", spki, INTENT, 5)
+    assert err.value.details["holder"] == "platform"
+    assert err.value.details["piece"] == "[withheld]"
+    assert err.value.details["sig"] == "[withheld]"
+    assert PIECE not in repr(err.value.details)
+
+
+def test_error_details_withhold_key_material_at_any_depth():
+    e = ValidPayError(
+        "missing_fragment", "x",
+        details={"pieces": {"platform": "AAAA"}, "nested": [{"fragment_b": "BBBB", "ok": 1}], "intent_id": "vp_1"},
+    )
+    assert e.details == {"pieces": "[withheld]", "nested": [{"fragment_b": "[withheld]", "ok": 1}], "intent_id": "vp_1"}
+
+
+# --- rail_binding (ValidPay Command, 12-07): sig_v 2 is required exactly when
+# the API answers rail_binding: true for the document. ----------------------
+
+def _signed_v2(priv, commitment, intent=INTENT, piece=PIECE):
+    from validpay.rail import _canonical_message_v2
+
+    body = _signed(priv, intent, piece)
+    body["sig_v"] = 2
+    body["commitment"] = commitment
+    body["commitment_sig"] = base64.b64encode(priv.sign(_canonical_message_v2(intent, piece, commitment).encode())).decode()
+    return body
+
+
+COMMITMENT = "ab" * 32
+
+
+def test_rail_binding_required_and_present_is_accepted():
+    priv, spki = _make_key()
+    sess = _Session(_Resp(_signed_v2(priv, COMMITMENT)))
+    assert fetch_rail_piece(sess, "https://rail.test", spki, INTENT, 5, expected_commitment_hex=COMMITMENT, require_binding=True) == PIECE
+
+
+def test_rail_binding_required_but_v1_only_answer_is_refused():
+    priv, spki = _make_key()
+    with pytest.raises(ValidPayError) as err:
+        fetch_rail_piece(_Session(_Resp(_signed(priv))), "https://rail.test", spki, INTENT, 5, expected_commitment_hex=COMMITMENT, require_binding=True)
+    assert err.value.code == "rail_binding_missing"
+
+
+def test_rail_binding_required_but_stripped_answer_is_refused():
+    priv, spki = _make_key()
+    body = _signed_v2(priv, COMMITMENT)
+    for k in ("commitment", "commitment_sig"):
+        body.pop(k)
+    with pytest.raises(ValidPayError) as err:
+        fetch_rail_piece(_Session(_Resp(body)), "https://rail.test", spki, INTENT, 5, expected_commitment_hex=COMMITMENT, require_binding=True)
+    assert err.value.code == "rail_binding_missing"
+
+
+def test_no_rail_binding_flag_keeps_accepting_a_v1_answer():
+    priv, spki = _make_key()
+    assert fetch_rail_piece(_Session(_Resp(_signed(priv))), "https://rail.test", spki, INTENT, 5, expected_commitment_hex=COMMITMENT) == PIECE

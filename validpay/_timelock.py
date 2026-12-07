@@ -1,8 +1,8 @@
-"""Time-Locked Verification helpers (Patent D, MILU-PAT-004).
+"""Time-Locked Verification helpers (validity window).
 
 Pure-stdlib utilities for parsing ISO-8601 validity windows, validating
 ordering, and computing client-side enforcement status. The server stores
-the timestamps but never reads them; all decisions live here.
+the timestamps without acting on them; all decisions live here.
 """
 from __future__ import annotations
 
@@ -15,6 +15,28 @@ from .errors import ValidPayError
 def parse_iso(ts: str) -> datetime:
     """Parse an ISO-8601 timestamp, accepting ``Z`` as UTC."""
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def to_api_time(ts: "Optional[str | datetime]") -> Optional[str]:
+    """The form the API accepts: UTC, whole milliseconds, ending in ``Z``
+    (``2026-08-01T00:00:00.000Z``). Accepts an ISO-8601 string with any
+    offset (``+00:00``, ``-05:00``, ``Z``) or an aware ``datetime``. The API
+    refuses ``+00:00`` (400 ``invalid_body``), so the kit converts; the
+    validity window bound into the encryption uses the same value.
+    """
+    if ts is None:
+        return None
+    try:
+        dt = ts if isinstance(ts, datetime) else parse_iso(ts)
+    except (ValueError, TypeError) as exc:
+        raise ValidPayError("invalid_argument", "valid_from / valid_until must be ISO-8601") from exc
+    if dt.tzinfo is None:
+        raise ValidPayError(
+            "invalid_argument",
+            "valid_from / valid_until need a time zone (for example ...Z or +00:00)",
+        )
+    utc = dt.astimezone(timezone.utc)
+    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
 
 
 def validate_time_lock(valid_from: Optional[str], valid_until: Optional[str]) -> None:

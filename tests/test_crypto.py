@@ -302,3 +302,29 @@ def test_decrypt_fields_full_access():
     encrypted_fields, field_keys = encrypt_fields(payload)
     result = decrypt_fields(encrypted_fields, field_keys)
     assert result == payload
+
+
+def test_opens_a_dashboard_seal_stored_as_iv_ciphertext_tag():
+    # Second reader on the kits (item 1): the ValidPay dashboard stores
+    # iv || ciphertext || tag (WebCrypto's order; website src/issuer/crypto.ts).
+    # The kit must open it, and must keep writing iv || tag || ciphertext.
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    key = generate_key()
+    raw = base64.b64decode(key)
+    iv = b"\x07" * 12
+    original = b"%PDF-1.7 dashboard seal \x00\xff"
+    dashboard_blob = base64.b64encode(iv + AESGCM(raw).encrypt(iv, original, None)).decode("ascii")
+    assert decrypt_bytes(dashboard_blob, key) == original
+
+    # This kit's own order is unchanged: iv || tag || ciphertext.
+    own = base64.b64decode(encrypt_bytes(original, key))
+    ct_tag = AESGCM(raw).encrypt(own[:12], original, None)
+    assert own[12:28] == ct_tag[-16:]
+
+
+def test_a_wrong_key_still_fails_in_both_orders():
+    key, other = generate_key(), generate_key()
+    with pytest.raises(ValidPayError) as err:
+        decrypt_bytes(encrypt_bytes(b"x" * 40, key), other)
+    assert err.value.code == "decryption_failed"

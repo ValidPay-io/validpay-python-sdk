@@ -8,6 +8,7 @@ from urllib.parse import quote
 import requests
 
 from ._timelock import compute_time_lock_status as _compute_time_lock_status
+from ._timelock import to_api_time as _to_api_time
 from ._timelock import validate_time_lock as _validate_time_lock
 from .crypto import (
     build_aad,
@@ -15,6 +16,7 @@ from .crypto import (
     combine_key_shares,
     compute_commitment_hash,
     decrypt,
+    decrypt_bytes,
     decrypt_fields,
     encrypt,
     encrypt_bytes,
@@ -25,6 +27,8 @@ from .crypto import (
     combine_key_pieces,
 )
 from .errors import ValidPayError
+from .pdf import _from_base64url
+from .rail import QR_MAC_RE as _QR_MAC_RE
 from .rail import (
     fetch_rail_piece,
     KEYHALVE_RAIL_BASE_URL,
@@ -109,87 +113,45 @@ class ValidPayClient:
         *,
         valid_from: Optional[str] = None,
         valid_until: Optional[str] = None,
-        split_key: bool = True,
         on_behalf_of: Optional[Dict[str, str]] = None,
+        split_key: Optional[bool] = None,
     ) -> CreateIntentResult:
-        """Encrypt ``payload`` locally and register it with the ValidPay API.
+        """Encrypt ``payload`` locally and seal it with the ValidPay API.
 
-        As of SDK 1.1.0 this uses **split-key protection (Patent C) by
-        default**: the AES-256 key is split into two XOR shares — Share A
-        is returned to you (embed it in the QR code exactly as you would
-        the key before), Share B is stored on the ValidPay server. The
-        full decryption key never exists on any single system after this
-        call returns.
+        Since 2.0.0 this seals with **End-Cell**, the 3-of-3 key split: the
+        AES-256 key is split into three mandatory XOR pieces. ShareA is
+        returned as ``key`` (it goes in the QR), one piece goes to the KeyHalve
+        rail and one to the ValidPay platform. No single party can unseal it
+        alone. The result also carries ``qr_mac``, the document's one-time
+        anti-fake code: put it in the verify URL (``result.verify_url()`` does
+        this), or the document will not open.
 
         Args:
-            document_type: A short string identifying the document kind
-                (``"check"``, ``"money_order"``, ``"ssn_card"``, etc.).
-            payload: Any JSON-serializable object. Will be ``json.dumps``ed
-                and AES-256-GCM encrypted before transmission.
-            valid_from: Optional ISO-8601 timestamp. The verifier surfaces
-                "not yet valid" status before this time. Server stores the
-                value but does NOT enforce it (Patent D — Time-Locked
-                Verification, blind intermediary preserved).
-            valid_until: Optional ISO-8601 timestamp. The verifier surfaces
-                "expired" status after this time.
-            split_key: Default ``True``. Set ``False`` for the legacy
-                single-key flow, where ``key`` in the result is the full
-                AES key. Verification of legacy intents is unchanged.
-
-        Returns:
-            A :class:`CreateIntentResult` containing the retrieval id and
-            the key material (base64): **Share A** when ``split_key=True``
-            (the default), the full AES key when ``split_key=False``.
+            document_type: A short string naming the document kind
+                (``"invoice"``, ``"certificate_of_insurance"``, ...).
+            payload: Any JSON-serializable object, ``json.dumps``-ed and
+                AES-256-GCM encrypted before it leaves your machine.
+            valid_from: Optional ISO-8601 start of the validity window.
+            valid_until: Optional ISO-8601 end of the validity window.
+            on_behalf_of: Optional ``{"ref": ..., "name": ...}`` when a
+                platform seals for one of its customers.
+            split_key: Retired. Passing it raises ``ValidPayError("retired")``:
+                the API seals only with End-Cell since 2026-07-22.
         """
-        if not document_type:
-            raise ValidPayError("invalid_argument", "document_type is required")
-        _validate_time_lock(valid_from, valid_until)
-
-        full_key = generate_key()
-        share_b: Optional[str] = None
-        result_key = full_key
-        if split_key:
-            result_key, share_b = split_key_fn(full_key)
-
-        plaintext = json.dumps(payload)
-        # M-5: bind document_type + validity window as AAD.
-        aad = build_aad(document_type, valid_from, valid_until)
-        encrypted_payload = encrypt(plaintext, full_key, aad)
-        # Commitment v2: hash the ciphertext, not the plaintext (C-1).
-        commitment_hash = compute_commitment_hash(encrypted_payload)
-
-        body: Dict[str, Any] = {
-            "document_type": document_type,
-            "encrypted_payload": encrypted_payload,
-            "commitment_hash": commitment_hash,
-            "encryption_version": 2,
-        }
-        if split_key:
-            body["split_key"] = True
-            body["key_fragment_b"] = share_b
-        if valid_from is not None:
-            body["valid_from"] = valid_from
-        if valid_until is not None:
-            body["valid_until"] = valid_until
-        if on_behalf_of is not None:
-            body["on_behalf_of"] = on_behalf_of
-
-        data = self._request(
-            "POST",
-            "/v1/intent",
-            body=body,
-            auth=True,
-        )
-
-        retrieval_id = data.get("retrieval_id") if isinstance(data, dict) else None
-        if not retrieval_id:
+        if split_key is not None:
             raise ValidPayError(
-                "invalid_response",
-                "API response missing retrieval_id",
-                details=data,
+                "retired",
+                "split_key is retired: the API seals only with End-Cell (3-of-3) since "
+                "2026-07-22 and refuses the old single-key and two-share seals. "
+                "Call create_intent() without split_key.",
             )
-
-        return CreateIntentResult(retrieval_id=retrieval_id, key=result_key)
+        return self.create_end_cell_intent(
+            document_type,
+            payload,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            on_behalf_of=on_behalf_of,
+        )
 
     def create_end_cell_intent(
         self,
@@ -201,13 +163,40 @@ class ValidPayClient:
         valid_until: Optional[str] = None,
         on_behalf_of: Optional[Dict[str, str]] = None,
     ) -> CreateIntentResult:
-        """Seal a document with End-Cell (CVCP Layer 6B): an n-of-n XOR split across
-        ShareA (returned as ``key``, embed in the QR) + one mandatory piece per holder
-        (default: the KeyHalve rail + the platform). No single party can read or
-        assemble the key. Requires API End-Cell issuance to be enabled.
+        """Seal a JSON payload with End-Cell (the 3-of-3 key split).
+
+        ShareA is returned as ``key`` (it goes in the QR); one mandatory piece
+        per holder (default: the KeyHalve rail and the platform) goes to the
+        server. ``qr_mac`` is the one-time anti-fake code the rail issues at
+        this moment only: keep it and put it in the verify URL.
         """
+        return self._seal_end_cell(
+            document_type,
+            json.dumps(payload).encode("utf-8"),
+            holders=holders,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            on_behalf_of=on_behalf_of,
+            extra_body={},
+        )
+
+    def _seal_end_cell(
+        self,
+        document_type: str,
+        plaintext: bytes,
+        *,
+        holders: Optional[List[str]],
+        valid_from: Optional[str],
+        valid_until: Optional[str],
+        on_behalf_of: Optional[Dict[str, str]],
+        extra_body: Dict[str, Any],
+    ) -> CreateIntentResult:
         if not document_type:
             raise ValidPayError("invalid_argument", "document_type is required")
+        # Second reader on the kits: the API accepts only ...Z times; the
+        # same converted value is bound into the encryption below.
+        valid_from = _to_api_time(valid_from)
+        valid_until = _to_api_time(valid_until)
         _validate_time_lock(valid_from, valid_until)
 
         holders = holders or ["keyhalve", "platform"]
@@ -224,15 +213,18 @@ class ValidPayClient:
         share_a = parts[0]
         pieces = [{"holder": h, "piece": parts[i + 1]} for i, h in enumerate(holders)]
 
+        # M-5: bind document_type + validity window as AAD.
         aad = build_aad(document_type, valid_from, valid_until)
-        encrypted_payload = encrypt(json.dumps(payload), full_key, aad)
+        encrypted_payload = encrypt_bytes(plaintext, full_key, aad)
         body: Dict[str, Any] = {
             "document_type": document_type,
             "encrypted_payload": encrypted_payload,
+            # Commitment v2: over the ciphertext, not the plaintext (C-1).
             "commitment_hash": compute_commitment_hash(encrypted_payload),
             "encryption_version": 2,
             "end_cell": True,
             "pieces": pieces,
+            **extra_body,
         }
         if valid_from is not None:
             body["valid_from"] = valid_from
@@ -245,7 +237,21 @@ class ValidPayClient:
         retrieval_id = data.get("retrieval_id") if isinstance(data, dict) else None
         if not retrieval_id:
             raise ValidPayError("invalid_response", "API response missing retrieval_id", details=data)
-        return CreateIntentResult(retrieval_id=retrieval_id, key=share_a)
+        # The anti-fake code is issued ONCE, here; the document does not open
+        # without it, so it must reach the caller.
+        qr_mac = data.get("qr_mac") if isinstance(data, dict) else None
+        # Second reader on the kits: an End-Cell 201 without the code would
+        # give a verify URL with no ?m=, which stops opening once the rail
+        # requires the code. Fail loudly instead of returning that result.
+        if not isinstance(qr_mac, str) or not _QR_MAC_RE.match(qr_mac):
+            raise ValidPayError(
+                "qr_mac_missing",
+                f"The API sealed {retrieval_id} but returned no anti-fake code (qr_mac), so no "
+                "verify URL can be built for it. Revoke it (revoke_intent) and seal again; if "
+                "this repeats, contact ValidPay support.",
+                details={"retrieval_id": retrieval_id},
+            )
+        return CreateIntentResult(retrieval_id=retrieval_id, key=share_a, qr_mac=qr_mac)
 
     def create_file_intent(
         self,
@@ -256,188 +262,65 @@ class ValidPayClient:
         file_content_type: Optional[str] = None,
         valid_from: Optional[str] = None,
         valid_until: Optional[str] = None,
-        split_key: bool = True,
         on_behalf_of: Optional[Dict[str, str]] = None,
+        split_key: Optional[bool] = None,
     ) -> CreateIntentResult:
-        """Seal a full document file (PDF, image, DOCX, …) end-to-end.
+        """Seal a whole file (PDF, image, DOCX, ...) with End-Cell.
 
-        Unlike :meth:`create_intent`, which JSON-encodes a structured payload,
-        this encrypts the raw ``file`` bytes directly with AES-256-GCM and
-        registers them — so a verifier decrypts back the exact original bytes
-        and can confirm a byte-for-byte match. Split-key protection (Patent C)
-        is on by default, identical to :meth:`create_intent`.
+        The raw bytes are encrypted locally, so a verifier gets back exactly
+        the original file and can compare it. Same result as
+        :meth:`create_intent`: ``key`` (ShareA, for the QR) and ``qr_mac``.
 
         Args:
-            document_type: Short document-kind string (``"contract"``,
-                ``"wire_instructions"``, ``"title"``, …).
-            file: Raw file bytes to seal. Encrypted locally; never sent in the
-                clear.
-            file_name: Original filename, stored for the issuer's records. It
-                is treated as potentially sensitive and is NOT echoed on the
-                public verify endpoint.
-            file_content_type: MIME type (``"application/pdf"``,
-                ``"image/png"``, …). Returned on verify so downloads get the
-                right type/extension instead of a generic ``.bin``.
-            valid_from: Optional ISO-8601 start of the validity window.
-            valid_until: Optional ISO-8601 end of the validity window.
-            split_key: Default ``True`` (Patent C). ``False`` returns the full
-                AES key in the result instead of Share A.
-
-        Returns:
-            A :class:`CreateIntentResult` with the retrieval id and the key
-            material (Share A by default).
+            document_type: Short document-kind string.
+            file: Raw file bytes. Encrypted locally; never sent in the clear.
+            file_name: Original filename, kept for the issuer's records (not
+                shown on the public verify page).
+            file_content_type: MIME type, returned on verify so downloads get
+                the right extension.
+            valid_from / valid_until: Optional ISO-8601 validity window.
+            on_behalf_of: Optional platform delegation.
+            split_key: Retired; passing it raises ``ValidPayError("retired")``.
         """
-        if not document_type:
-            raise ValidPayError("invalid_argument", "document_type is required")
+        if split_key is not None:
+            raise ValidPayError(
+                "retired",
+                "split_key is retired: the API seals only with End-Cell (3-of-3) since "
+                "2026-07-22. Call create_file_intent() without split_key.",
+            )
         if not isinstance(file, (bytes, bytearray)):
             raise ValidPayError("invalid_argument", "file must be bytes")
         if len(file) == 0:
             raise ValidPayError("invalid_argument", "file is empty")
-        _validate_time_lock(valid_from, valid_until)
-
-        full_key = generate_key()
-        share_b: Optional[str] = None
-        result_key = full_key
-        if split_key:
-            result_key, share_b = split_key_fn(full_key)
-
-        # M-5: bind document_type + validity window as AAD, same as create_intent.
-        aad = build_aad(document_type, valid_from, valid_until)
-        encrypted_payload = encrypt_bytes(bytes(file), full_key, aad)
-        # Commitment v2: hash the ciphertext, not the plaintext (C-1).
-        commitment_hash = compute_commitment_hash(encrypted_payload)
-
-        body: Dict[str, Any] = {
-            "document_type": document_type,
-            "encrypted_payload": encrypted_payload,
-            "commitment_hash": commitment_hash,
-            "encryption_version": 2,
-            "file_size_bytes": len(file),
-        }
-        if split_key:
-            body["split_key"] = True
-            body["key_fragment_b"] = share_b
+        extra: Dict[str, Any] = {"file_size_bytes": len(file)}
         if file_name is not None:
-            body["file_name"] = file_name
+            extra["file_name"] = file_name
         if file_content_type is not None:
-            body["file_content_type"] = file_content_type
-        if valid_from is not None:
-            body["valid_from"] = valid_from
-        if valid_until is not None:
-            body["valid_until"] = valid_until
-        if on_behalf_of is not None:
-            body["on_behalf_of"] = on_behalf_of
-
-        data = self._request("POST", "/v1/intent", body=body, auth=True)
-
-        retrieval_id = data.get("retrieval_id") if isinstance(data, dict) else None
-        if not retrieval_id:
-            raise ValidPayError(
-                "invalid_response",
-                "API response missing retrieval_id",
-                details=data,
-            )
-
-        return CreateIntentResult(retrieval_id=retrieval_id, key=result_key)
+            extra["file_content_type"] = file_content_type
+        return self._seal_end_cell(
+            document_type,
+            bytes(file),
+            holders=None,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            on_behalf_of=on_behalf_of,
+            extra_body=extra,
+        )
 
     def create_intent_batch(
         self,
         intents: Iterable[Mapping[str, Any]],
     ) -> List[CreateIntentResult]:
-        """Encrypt and register up to 100 intents in a single API call.
-
-        Each item must be a mapping with ``document_type`` (str) and
-        ``payload`` (any JSON-serializable). A unique AES key is generated
-        for every intent — the result list preserves the input order so
-        ``results[i].key`` corresponds to ``intents[i]``.
-
-        Returns:
-            A list of :class:`CreateIntentResult`, one per input intent.
-        """
-        items = list(intents)
-        if not items:
-            raise ValidPayError("invalid_argument", "intents must contain at least 1 item")
-        if len(items) > 100:
-            raise ValidPayError(
-                "invalid_argument",
-                f"intents must contain at most 100 items (got {len(items)})",
-            )
-
-        keys: List[str] = []
-        request_items: List[dict] = []
-        for idx, item in enumerate(items):
-            doc_type = item.get("document_type")
-            if not doc_type:
-                raise ValidPayError(
-                    "invalid_argument",
-                    f"intents[{idx}].document_type is required",
-                )
-            if "payload" not in item:
-                raise ValidPayError(
-                    "invalid_argument",
-                    f"intents[{idx}].payload is required",
-                )
-            valid_from = item.get("valid_from")
-            valid_until = item.get("valid_until")
-            try:
-                _validate_time_lock(valid_from, valid_until)
-            except ValidPayError as exc:
-                raise ValidPayError(
-                    "invalid_argument",
-                    f"intents[{idx}]: {exc.message}",
-                ) from exc
-
-            key = generate_key()
-            keys.append(key)
-            plaintext = json.dumps(item["payload"])
-            # M-5: bind document_type + validity window as AAD per item.
-            aad = build_aad(doc_type, valid_from, valid_until)
-            encrypted_payload = encrypt(plaintext, key, aad)
-            req_item: Dict[str, Any] = {
-                "document_type": doc_type,
-                "encrypted_payload": encrypted_payload,
-                # Commitment v2: hash the ciphertext, not the plaintext (C-1).
-                "commitment_hash": compute_commitment_hash(encrypted_payload),
-                "encryption_version": 2,
-            }
-            if valid_from is not None:
-                req_item["valid_from"] = valid_from
-            if valid_until is not None:
-                req_item["valid_until"] = valid_until
-            on_behalf_of = item.get("on_behalf_of")
-            if on_behalf_of is not None:
-                req_item["on_behalf_of"] = on_behalf_of
-            request_items.append(req_item)
-
-        data = self._request(
-            "POST",
-            "/v1/intent/batch",
-            body={"intents": request_items},
-            auth=True,
+        """Retired. The batch route answers 410 since the one-rail cut-over
+        (2026-07-22). Call :meth:`create_intent` once per document."""
+        raise ValidPayError(
+            "retired",
+            "create_intent_batch() is retired: the API's batch route was closed on "
+            "2026-07-22 (it could not seal with End-Cell). Call create_intent() once per document.",
         )
 
-        results = data.get("results") if isinstance(data, dict) else None
-        if not isinstance(results, list) or len(results) != len(keys):
-            raise ValidPayError(
-                "invalid_response",
-                "API response missing results array of expected length",
-                details=data,
-            )
-
-        out: List[CreateIntentResult] = []
-        for i, row in enumerate(results):
-            retrieval_id = row.get("retrieval_id") if isinstance(row, dict) else None
-            if not retrieval_id:
-                raise ValidPayError(
-                    "invalid_response",
-                    f"results[{i}] missing retrieval_id",
-                    details=data,
-                )
-            out.append(CreateIntentResult(retrieval_id=retrieval_id, key=keys[i]))
-        return out
-
     def _fetch_fragment_b(self, retrieval_id: str) -> str:
-        """Fetch Share B from the public fragment endpoint (Patent C)."""
+        """Fetch Share B of an old two-share document from the public fragment endpoint."""
         fragment_data = self._request(
             "GET",
             f"/v1/intent/{quote(retrieval_id, safe='')}/fragment",
@@ -491,16 +374,33 @@ class ValidPayClient:
         self,
         retrieval_id: str,
         key: str,
+        *,
+        qr_mac: Optional[str] = None,
     ) -> VerifyIntentResult:
         """Fetch an intent by id and decrypt its payload with ``key``.
 
         This endpoint is public (no API key required), so a verifier never
         needs to be a ValidPay customer to confirm an intent's contents.
+
+        Args:
+            retrieval_id: The ``vp_*`` id.
+            key: ShareA from the QR, in standard base64 or the base64url form
+                a verify link carries (both are accepted since 2.0.0).
+            qr_mac: The verify URL's ``?m=`` anti-fake code. Documents sealed
+                with one do not open without it. ``parse_verify_url()`` gives
+                all three values from a scanned URL.
         """
         if not retrieval_id:
             raise ValidPayError("invalid_argument", "retrieval_id is required")
         if not key:
             raise ValidPayError("invalid_argument", "key is required")
+        if qr_mac is not None and not _QR_MAC_RE.match(qr_mac):
+            raise ValidPayError(
+                "invalid_argument",
+                "qr_mac must be the verify URL's `?m=` value (8-16 characters of A-Z a-z 0-9 _ -)",
+            )
+        # A verify link carries the key as base64url; accept it as given.
+        key = _from_base64url(key)
 
         data = self._request(
             "GET",
@@ -515,7 +415,7 @@ class ValidPayClient:
                 details=data,
             )
 
-        # Blind Revocation (Patent H). Revoked intents return status="revoked"
+        # Revocation. Revoked intents return status="revoked"
         # with encrypted_payload=null — refuse to decrypt anything and surface
         # the revocation context to the caller.
         if data.get("status") == "revoked" or not data.get("encrypted_payload"):
@@ -536,7 +436,7 @@ class ValidPayClient:
                 },
             )
 
-        # Selective Field Disclosure (Patent E). Per-field encryption uses a
+        # Per-field documents (sealed before 2026-07-22). Per-field encryption uses a
         # different envelope shape; verify_intent can't decrypt it.
         if data.get("selective_disclosure"):
             raise ValidPayError(
@@ -545,7 +445,7 @@ class ValidPayClient:
                 "Use verify_selective_intent(retrieval_id, key, role) instead of verify_intent().",
             )
 
-        # Split-Key Verification (Patent C). Since 1.1.0 split-key is the
+        # Old two-share documents (sealed before 2026-07-22): until then two-share was the
         # default issue path, so the key the caller holds is Share A —
         # fetch Share B from the fragment endpoint and XOR-combine, so
         # create_intent -> verify_intent round-trips keep working.
@@ -554,12 +454,20 @@ class ValidPayClient:
             # the independent KeyHalve rail (signature-verified vs the pinned key),
             # XOR-combined with ShareA. Fails closed if either is missing.
             platform_pieces = self._fetch_pieces(retrieval_id)
+            # The anti-fake code goes to the rail (documents sealed with one
+            # do not open without it), and the commitment over the ciphertext
+            # received is checked against the rail's content binding.
             rail_piece = fetch_rail_piece(
                 self._session,
                 self._rail_base_url,
                 self._rail_public_key_spki,
                 retrieval_id,
                 self._timeout,
+                expected_commitment_hex=compute_commitment_hash(data["encrypted_payload"]),
+                qr_mac=qr_mac,
+                # The API's own answer: this document's rail piece was deposited
+                # content-bound, so the rail must answer with sig_v 2.
+                require_binding=data.get("rail_binding") is True,
             )
             key = combine_key_pieces(key, [*platform_pieces, rail_piece])
         elif data.get("split_key"):
@@ -572,15 +480,22 @@ class ValidPayClient:
 
         # M-5: pass the reconstructed AAD for v2 intents so altered metadata
         # fails the GCM tag check.
-        decrypted = decrypt(data["encrypted_payload"], key, _aad_for(data))
+        decrypted_bytes = decrypt_bytes(data["encrypted_payload"], key, _aad_for(data))
 
-        try:
-            payload = json.loads(decrypted)
-        except json.JSONDecodeError as exc:
-            raise ValidPayError(
-                "invalid_payload",
-                "Decrypted payload is not valid JSON",
-            ) from exc
+        # Second reader on the kits (item 4): a file seal (create_file_intent,
+        # or the dashboard) carries file metadata; its payload is the original
+        # file's bytes, returned as they are (a PDF is not UTF-8 or JSON).
+        is_file = data.get("file_content_type") is not None or data.get("file_size_bytes") is not None
+        if is_file:
+            payload: Any = decrypted_bytes
+        else:
+            try:
+                payload = json.loads(decrypted_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValidPayError(
+                    "invalid_payload",
+                    "Decrypted payload is not valid JSON",
+                ) from exc
 
         valid_from_str = data.get("valid_from")
         valid_until_str = data.get("valid_until")
@@ -599,35 +514,17 @@ class ValidPayClient:
             valid_from=valid_from_str,
             valid_until=valid_until_str,
             time_lock_status=time_lock_status,
+            file_content_type=data.get("file_content_type") if is_file else None,
         )
 
-    def create_split_key_intent(
-        self,
-        document_type: str,
-        payload: Any,
-        *,
-        valid_from: Optional[str] = None,
-        valid_until: Optional[str] = None,
-    ) -> CreateIntentResult:
-        """Deprecated alias for :meth:`create_intent` (since SDK 1.1.0).
-
-        Split-key protection (Patent C) is the default for
-        ``create_intent`` now, so this method adds nothing. It is kept so
-        1.0.x code keeps working; new code should call ``create_intent``.
-        """
-        warnings.warn(
-            "create_split_key_intent() is deprecated since validpay 1.1.0: "
-            "create_intent() uses split-key protection by default. Call "
-            "create_intent() instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return self.create_intent(
-            document_type,
-            payload,
-            valid_from=valid_from,
-            valid_until=valid_until,
-            split_key=True,
+    def create_split_key_intent(self, *args: Any, **kwargs: Any) -> CreateIntentResult:
+        """Retired. Two-share seals are refused by the API since 2026-07-22.
+        Call :meth:`create_intent` (End-Cell). Old two-share documents still
+        verify with :meth:`verify_intent`."""
+        raise ValidPayError(
+            "retired",
+            "create_split_key_intent() is retired: the API refuses two-share seals since "
+            "2026-07-22. Call create_intent(), which seals with End-Cell (3-of-3).",
         )
 
     def verify_split_key_intent(
@@ -635,7 +532,7 @@ class ValidPayClient:
         retrieval_id: str,
         share_a: str,
     ) -> VerifyIntentResult:
-        """Verify a split-key intent by combining Share A with the API's Share B.
+        """Verify an old two-share document by combining Share A with the API's Share B.
 
         Steps: fetch the intent → reject if revoked → fetch Share B from the
         fragment endpoint → XOR-combine to reconstruct the full key → decrypt
@@ -714,104 +611,15 @@ class ValidPayClient:
             time_lock_status=time_lock_status,
         )
 
-    def create_selective_intent(
-        self,
-        document_type: str,
-        payload: dict,
-        disclosure_policy: dict,
-        *,
-        split_key: bool = False,
-        valid_from: Optional[str] = None,
-        valid_until: Optional[str] = None,
-        on_behalf_of: Optional[Dict[str, str]] = None,
-    ) -> CreateIntentResult:
-        """Create an intent with per-field encryption and a disclosure policy (Patent E).
-
-        Each field is encrypted with its own AES-256 key. The disclosure_policy
-        maps role names to lists of field names that role can access. A "full"
-        role is automatically added with access to all fields.
-
-        The field key map is encrypted with the master key (or Share A for
-        split-key intents) and stored on the server. The server cannot decrypt
-        it — only the QR holder can.
-
-        Args:
-            document_type: Short string identifying the document kind.
-            payload: Dict of field_name → value.
-            disclosure_policy: { role_name: [field_name, ...] }.
-            split_key: If True, use split-key verification (Patent C).
-
-        Returns:
-            CreateIntentResult with retrieval_id and key (or Share A if split_key).
-        """
-        if not document_type:
-            raise ValidPayError("invalid_argument", "document_type is required")
-        if not payload or not isinstance(payload, dict):
-            raise ValidPayError("invalid_argument", "payload must be a non-empty dict")
-        if not disclosure_policy or not isinstance(disclosure_policy, dict):
-            raise ValidPayError("invalid_argument", "disclosure_policy must be a non-empty dict")
-        _validate_time_lock(valid_from, valid_until)
-
-        for role, fields in disclosure_policy.items():
-            if not isinstance(fields, list):
-                raise ValidPayError(
-                    "invalid_argument",
-                    f"disclosure_policy['{role}'] must be a list",
-                )
-            for f in fields:
-                if f not in payload:
-                    raise ValidPayError(
-                        "invalid_argument",
-                        f"Field '{f}' in role '{role}' not found in payload",
-                    )
-
-        master_key = generate_key()
-        encrypted_fields, field_keys = encrypt_fields(payload)
-        key_map = build_key_map(field_keys, disclosure_policy)
-        encrypted_key_map = encrypt(json.dumps(key_map), master_key)
-
-        envelope = json.dumps(encrypted_fields)
-        # Commitment v2: hash the transported ciphertext envelope, not the
-        # plaintext (C-1). Role-independent — the server hashes this exact
-        # string and the verifier recomputes it.
-        commitment_hash = compute_commitment_hash(envelope)
-
-        qr_key = master_key
-        key_fragment_b: Optional[str] = None
-        if split_key:
-            share_a, share_b = split_key_fn(master_key)
-            qr_key = share_a
-            key_fragment_b = share_b
-
-        body: Dict[str, Any] = {
-            "document_type": document_type,
-            "encrypted_payload": envelope,
-            "commitment_hash": commitment_hash,
-            "selective_disclosure": True,
-            "disclosure_policy": json.dumps(disclosure_policy),
-            "encrypted_key_map": encrypted_key_map,
-            "split_key": split_key,
-        }
-        if key_fragment_b is not None:
-            body["key_fragment_b"] = key_fragment_b
-        if valid_from is not None:
-            body["valid_from"] = valid_from
-        if valid_until is not None:
-            body["valid_until"] = valid_until
-        if on_behalf_of is not None:
-            body["on_behalf_of"] = on_behalf_of
-
-        data = self._request("POST", "/v1/intent", body=body, auth=True)
-
-        retrieval_id = data.get("retrieval_id") if isinstance(data, dict) else None
-        if not retrieval_id:
-            raise ValidPayError(
-                "invalid_response",
-                "API response missing retrieval_id",
-                details=data,
-            )
-
-        return CreateIntentResult(retrieval_id=retrieval_id, key=qr_key)
+    def create_selective_intent(self, *args: Any, **kwargs: Any) -> CreateIntentResult:
+        """Retired. Per-field (selective disclosure) seals cannot be made with
+        End-Cell, the only seal the API accepts since 2026-07-22. Old ones
+        still verify with :meth:`verify_selective_intent`."""
+        raise ValidPayError(
+            "retired",
+            "create_selective_intent() is retired: the API accepts only End-Cell seals since "
+            "2026-07-22, and per-field seals are not one. Seal the document with create_intent().",
+        )
 
     def verify_selective_intent(
         self,
@@ -823,7 +631,7 @@ class ValidPayClient:
 
         Args:
             retrieval_id: The vp_* identifier.
-            key: The master key (or Share A for split-key intents) from the QR code.
+            key: The master key (or Share A for old two-share documents) from the QR code.
             role: The verifier's role. "full" decrypts everything. Other roles see
                 only their authorized fields; unauthorized fields are "[REDACTED]".
 
@@ -958,30 +766,27 @@ class ValidPayClient:
         selective_disclosure: bool = False,
         disclosure_policy: Optional[dict] = None,
     ) -> CreateIntentResult:
-        """Create an intent with physical medium binding (Patent G).
+        """Seal a payload together with a picture-hash of a zone of the paper.
 
-        Computes a perceptual hash of the binding zone image and includes
-        it as an encrypted field ``_binding_hash`` in the payload. The
-        ``_binding_threshold`` is also stored so the verifier knows the
-        issuer's tolerance setting.
+        Computes a perceptual hash of the binding zone image and adds it to
+        the payload as ``_binding_hash`` (with ``_binding_threshold``), then
+        seals it with :meth:`create_intent` (End-Cell). A verifier compares a
+        new photo of the same zone with :meth:`verify_binding`. This helps a
+        person compare the paper with the sealed record; it does not prove the
+        paper itself is genuine.
 
-        This method supports combining with split-key and selective
-        disclosure features.
-
-        Args:
-            document_type: Short string identifying the document kind.
-            payload: Dict of field_name → value.
-            binding_zone_image: Raw bytes of the binding zone image (JPEG/PNG).
-            binding_threshold: Hamming distance threshold (default 10).
-            split_key: If True, use split-key verification (Patent C).
-            selective_disclosure: If True, use per-field encryption (Patent E).
-            disclosure_policy: Required if selective_disclosure is True.
-
-        Returns:
-            CreateIntentResult with retrieval_id and key.
+        ``split_key`` and ``selective_disclosure`` are retired (the API seals
+        only with End-Cell since 2026-07-22); passing either raises
+        ``ValidPayError("retired")``.
         """
         from .binding import compute_binding_hash
 
+        if split_key or selective_disclosure or disclosure_policy:
+            raise ValidPayError(
+                "retired",
+                "create_bound_intent(split_key=..., selective_disclosure=...) is retired: the API "
+                "seals only with End-Cell since 2026-07-22. Call it without those options.",
+            )
         if not document_type:
             raise ValidPayError("invalid_argument", "document_type is required")
         if not payload or not isinstance(payload, dict):
@@ -989,34 +794,10 @@ class ValidPayClient:
         if not binding_zone_image:
             raise ValidPayError("invalid_argument", "binding_zone_image is required")
 
-        binding_hash = compute_binding_hash(binding_zone_image)
-
         bound_payload = dict(payload)
-        bound_payload["_binding_hash"] = binding_hash
+        bound_payload["_binding_hash"] = compute_binding_hash(binding_zone_image)
         bound_payload["_binding_threshold"] = binding_threshold
-
-        if selective_disclosure:
-            if not disclosure_policy:
-                raise ValidPayError(
-                    "invalid_argument",
-                    "disclosure_policy is required when selective_disclosure is True",
-                )
-            return self.create_selective_intent(
-                document_type=document_type,
-                payload=bound_payload,
-                disclosure_policy=disclosure_policy,
-                split_key=split_key,
-            )
-        elif split_key:
-            return self.create_split_key_intent(
-                document_type=document_type,
-                payload=bound_payload,
-            )
-        else:
-            return self.create_intent(
-                document_type=document_type,
-                payload=bound_payload,
-            )
+        return self.create_intent(document_type=document_type, payload=bound_payload)
 
     @staticmethod
     def verify_binding(

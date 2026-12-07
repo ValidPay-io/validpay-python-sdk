@@ -4,7 +4,8 @@ Computes a 64-bit perceptual hash (pHash) of a "binding zone" image.
 The hash is robust to minor lighting/angle variations but changes
 significantly when the underlying paper stock is different.
 
-Patent G (MILU-PAT-007).
+It helps a person compare a paper with the sealed record; it does not
+prove the paper itself is genuine.
 """
 from __future__ import annotations
 
