@@ -54,12 +54,18 @@ def place_qr_caption(
     width: float,
     ascent: float,
     descent: float,
+    prefer: str = "under",
 ) -> Optional[CaptionSpot]:
     """Where the line goes, in top-down coordinates; None when it fits whole
     nowhere.
 
     ``left``, ``top`` and ``qr_size`` are the QR's square as drawn; ``width``,
     ``ascent`` and ``descent`` (positive) measure the line at ``font_size``.
+
+    ``prefer="over"`` puts the line above the QR when it fits there (the
+    website's, the API's and the Node kit's rule of Dec 22, "caption strip
+    clear": where a stamper chose the QR's spot and the page's ink fills the
+    strip under it). The default "under" is the rule as before.
     """
     gap = QR_CAPTION_GAP
     if width > page_width - 2 * gap:
@@ -67,9 +73,13 @@ def place_qr_caption(
     centred = left + (qr_size - width) / 2
     x = min(max(centred, gap), page_width - gap - width)
     under = top + qr_size + gap + font_size
-    if under + descent <= page_height - gap:
-        return CaptionSpot(x, under, "under")
+    fits_under = under + descent <= page_height - gap
     over = top - gap - descent
-    if over - ascent >= gap:
+    fits_over = over - ascent >= gap
+    if prefer == "over" and fits_over:
+        return CaptionSpot(x, over, "over")
+    if fits_under:
+        return CaptionSpot(x, under, "under")
+    if fits_over:
         return CaptionSpot(x, over, "over")
     return None

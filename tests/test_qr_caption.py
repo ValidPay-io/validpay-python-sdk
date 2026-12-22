@@ -60,6 +60,22 @@ def test_the_same_spots_as_the_node_sdk(page, qr, spot):
         assert got.where == spot[2]
 
 
+def test_prefer_over_puts_the_line_above_when_it_fits():
+    """Dec 22, "caption strip clear": prefer="over" (a stamper chose the QR's
+    spot and the page's ink fills the strip under it) puts the line above the
+    QR when it fits there; under the QR otherwise; the default is as before."""
+    m = dict(width=WIDTH * 6, ascent=ASCENT * 6, descent=DESCENT * 6)
+    # A top corner (18 from the top, 72 wide): room both under and over.
+    under = place_qr_caption(W, H, left=522, top=18, qr_size=72, font_size=6, **m)
+    over = place_qr_caption(W, H, left=522, top=18, qr_size=72, font_size=6, prefer="over", **m)
+    assert under.where == "under" and under.baseline == pytest.approx(18 + 72 + QR_CAPTION_GAP + 6)
+    assert over.where == "over" and over.baseline == pytest.approx(18 - QR_CAPTION_GAP - DESCENT * 6)
+    assert over.x == under.x
+    # No room above (the QR at the very top): "over" falls back to under.
+    top = place_qr_caption(W, H, left=522, top=0, qr_size=72, font_size=6, prefer="over", **m)
+    assert top.where == "under"
+
+
 def test_every_spot_on_every_page():
     """Whole on the page, never over the QR, under it whenever it fits."""
     failures, seen = [], {"under": 0, "over": 0, None: 0}
