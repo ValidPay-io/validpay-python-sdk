@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
+from ._qr_caption import QR_CAPTION, place_qr_caption, qr_caption_size
 from .errors import ValidPayError
 
 # Which page corner the (x, y) inset is measured from.
@@ -201,6 +202,10 @@ def embed_qr(
 ) -> bytes:
     """Stamp a scannable verify QR onto an existing PDF and return new bytes.
 
+    Under the QR goes one line, ``verify.keyhalve.com``, in the QR's ink
+    (above it when the QR sits too low on the page; left out when the page has
+    room for neither).
+
     The input is not mutated. Requires the optional extras
     (``pip install "validpay[pdf]"``); raises ``missing_dependency`` if absent.
 
@@ -288,6 +293,10 @@ def embed_qr(
         height=rect.size,
         mask="auto",
     )
+    # The corner of the finder pattern is always dark: the QR's own ink,
+    # whichever way ``dark_color`` was written.
+    corner = margin * qr.box_size
+    _draw_qr_caption(c, rect, page_w, page_h, img.getpixel((corner, corner)))
     c.showPage()
     c.save()
     overlay_buf.seek(0)
@@ -301,6 +310,32 @@ def embed_qr(
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()
+
+
+def _draw_qr_caption(
+    canvas, rect: ResolvedQrRect, page_w: float, page_h: float, ink: Tuple[int, int, int]
+) -> None:
+    """The one line under the QR drawn at ``rect`` (the rule: _qr_caption.py).
+    Draws nothing when the line has no room on the page."""
+    metrics = _load("reportlab.pdfbase.pdfmetrics", pip="reportlab")
+    size = qr_caption_size(rect.size)
+    ascent, descent = metrics.getAscentDescent("Helvetica", size)
+    spot = place_qr_caption(
+        page_w,
+        page_h,
+        left=rect.x,
+        top=page_h - rect.y - rect.size,
+        qr_size=rect.size,
+        font_size=size,
+        width=metrics.stringWidth(QR_CAPTION, "Helvetica", size),
+        ascent=ascent,
+        descent=-descent,
+    )
+    if spot is None:
+        return
+    canvas.setFillColorRGB(*(channel / 255 for channel in ink))
+    canvas.setFont("Helvetica", size)
+    canvas.drawString(spot.x, page_h - spot.baseline, QR_CAPTION)
 
 
 def _load(module: str, *, pip: str | None = None):

@@ -118,6 +118,11 @@ console's "Try it" tool):
 
 Keep the QR at least about 72pt (1in) wide so it scans once printed:
 `embed_qr` warns below that and raises if the placement runs off the page.
+
+Under the QR goes one line, `verify.keyhalve.com`, in the QR's color. It takes
+about 10pt under a 1in QR and 16pt under a 2in one: keep that strip of the page
+clear. When the QR sits too low for it, the line goes just above the QR.
+
 Using another PDF library? `build_verify_url(...)` and
 `resolve_qr_rect(placement, page_w_pt, page_h_pt)` have no dependencies.
 
