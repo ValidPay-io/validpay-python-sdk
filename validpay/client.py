@@ -765,6 +765,7 @@ class ValidPayClient:
         split_key: bool = False,
         selective_disclosure: bool = False,
         disclosure_policy: Optional[dict] = None,
+        on_behalf_of: Optional[Dict[str, str]] = None,
     ) -> CreateIntentResult:
         """Seal a payload together with a picture-hash of a zone of the paper.
 
@@ -778,6 +779,9 @@ class ValidPayClient:
         ``split_key`` and ``selective_disclosure`` are retired (the API seals
         only with End-Cell since 2026-07-22); passing either raises
         ``ValidPayError("retired")``.
+
+        on_behalf_of: Optional ``{"ref": ..., "name": ...}`` when a
+        platform seals for one of its customers.
         """
         from .binding import compute_binding_hash
 
@@ -797,7 +801,10 @@ class ValidPayClient:
         bound_payload = dict(payload)
         bound_payload["_binding_hash"] = compute_binding_hash(binding_zone_image)
         bound_payload["_binding_threshold"] = binding_threshold
-        return self.create_intent(document_type=document_type, payload=bound_payload)
+        # R1: the vouched business travels as in every other seal (None: unchanged).
+        return self.create_intent(
+            document_type=document_type, payload=bound_payload, on_behalf_of=on_behalf_of
+        )
 
     @staticmethod
     def verify_binding(
