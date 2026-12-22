@@ -29,7 +29,7 @@ from .crypto import (
     split_key_pieces,
     combine_key_pieces,
 )
-from .errors import ValidPayError
+from .errors import IntentExpiredError, ValidPayError
 from .pdf import (
     MIN_RECOMMENDED_QR_PT,
     QrPlacement,
@@ -51,6 +51,7 @@ from .webhook import (
 __all__ = [
     "ValidPayClient",
     "ValidPayError",
+    "IntentExpiredError",
     "CreateIntentResult",
     "VerifyIntentResult",
     "generate_key",

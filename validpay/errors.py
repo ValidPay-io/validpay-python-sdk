@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 #: Response fields that hold key material. An error never carries them
 #: (second reader on the kits): ``details`` keeps every other field of the
@@ -58,3 +58,39 @@ class ValidPayError(Exception):
 
     def __repr__(self) -> str:
         return f"ValidPayError(code={self.code!r}, status={self.status!r}, message={self.message!r})"
+
+
+class IntentExpiredError(ValidPayError):
+    """The document is past its end date and the API no longer hands out its
+    key piece (the API's EXPIRED_KEY_REFUSAL_ENABLED, off by default; while it
+    is off an expired document still opens, with ``time_lock_status``
+    ``"expired"``).
+
+    Still a ValidPayError with ``code == "intent_expired"``. ``message`` is the
+    API's own sentence ("This document expired on <date>. Ask the issuer for a
+    current one."); ``expired_at`` is the end date (ISO 8601) when the API
+    gives it, else ``None``.
+    """
+
+    def __init__(self, message: str, *, details: Any = None, expired_at: Optional[str] = None) -> None:
+        super().__init__("intent_expired", message, details=details)
+        self.expired_at = expired_at
+
+    def __repr__(self) -> str:
+        return f"IntentExpiredError(expired_at={self.expired_at!r}, message={self.message!r})"
+
+
+def fragment_refusal(body: Mapping[str, Any]) -> ValidPayError:
+    """The public fragment endpoint said no (``error`` set): the error to raise.
+    ``intent_expired`` becomes IntentExpiredError with the API's own sentence and
+    end date; every other refusal is unchanged."""
+    code = str(body.get("error"))
+    if code == "intent_expired":
+        message = body.get("message")
+        expired_at = body.get("expired_at")
+        return IntentExpiredError(
+            message if isinstance(message, str) and message else f"Fragment retrieval failed: {code}",
+            details=body,
+            expired_at=expired_at if isinstance(expired_at, str) else None,
+        )
+    return ValidPayError(code, f"Fragment retrieval failed: {code}", details=body)

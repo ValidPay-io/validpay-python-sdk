@@ -26,7 +26,7 @@ from .crypto import (
     split_key_pieces,
     combine_key_pieces,
 )
-from .errors import ValidPayError
+from .errors import ValidPayError, fragment_refusal
 from .pdf import _from_base64url
 from .rail import QR_MAC_RE as _QR_MAC_RE
 from .rail import (
@@ -327,11 +327,7 @@ class ValidPayClient:
             auth=False,
         )
         if isinstance(fragment_data, dict) and fragment_data.get("error"):
-            raise ValidPayError(
-                str(fragment_data.get("error")),
-                f"Fragment retrieval failed: {fragment_data.get('error')}",
-                details=fragment_data,
-            )
+            raise fragment_refusal(fragment_data)
         share_b = (
             fragment_data.get("fragment_b")
             if isinstance(fragment_data, dict)
@@ -356,11 +352,7 @@ class ValidPayClient:
             auth=False,
         )
         if isinstance(data, dict) and data.get("error"):
-            raise ValidPayError(
-                str(data.get("error")),
-                f"Fragment retrieval failed: {data.get('error')}",
-                details=data,
-            )
+            raise fragment_refusal(data)
         pieces = data.get("pieces") if isinstance(data, dict) else None
         if not isinstance(pieces, dict) or not pieces:
             raise ValidPayError("missing_fragment", "Server did not return End-Cell pieces", details=data)
@@ -678,11 +670,7 @@ class ValidPayClient:
                 auth=False,
             )
             if isinstance(fragment_data, dict) and fragment_data.get("error"):
-                raise ValidPayError(
-                    str(fragment_data["error"]),
-                    f"Fragment retrieval failed: {fragment_data['error']}",
-                    details=fragment_data,
-                )
+                raise fragment_refusal(fragment_data)
             share_b = (
                 fragment_data.get("fragment_b")
                 if isinstance(fragment_data, dict)
