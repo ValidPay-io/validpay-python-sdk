@@ -63,13 +63,11 @@ class ValidPayError(Exception):
 class IntentExpiredError(ValidPayError):
     """The document is past its end date and the API no longer hands out its
     key piece (the API's EXPIRED_KEY_REFUSAL_ENABLED, off by default; while it
-    is off an expired document still opens, with ``time_lock_status``
-    ``"expired"``).
-
-    Still a ValidPayError with ``code == "intent_expired"``. ``message`` is the
-    API's own sentence ("This document expired on <date>. Ask the issuer for a
-    current one."); ``expired_at`` is the end date (ISO 8601) when the API
-    gives it, else ``None``.
+    is off an expired document still opens, with ``time_lock_status:
+    "expired"``). Still a ValidPayError with ``code: "intent_expired"``;
+    ``message`` is the API's own sentence ("This document expired on <date>.
+    Ask the issuer for a current one.") and ``expired_at`` the end date
+    (ISO 8601) when the API gives it.
     """
 
     def __init__(self, message: str, *, details: Any = None, expired_at: Optional[str] = None) -> None:
