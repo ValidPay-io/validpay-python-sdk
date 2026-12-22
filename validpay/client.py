@@ -241,7 +241,7 @@ class ValidPayClient:
         # without it, so it must reach the caller.
         qr_mac = data.get("qr_mac") if isinstance(data, dict) else None
         # Second reader on the kits: an End-Cell 201 without the code would
-        # give a verify URL with no ?m=, which stops opening once the rail
+        # give a verify URL with no m=, which stops opening once the rail
         # requires the code. Fail loudly instead of returning that result.
         if not isinstance(qr_mac, str) or not _QR_MAC_RE.match(qr_mac):
             raise ValidPayError(
@@ -386,7 +386,7 @@ class ValidPayClient:
             retrieval_id: The ``vp_*`` id.
             key: ShareA from the QR, in standard base64 or the base64url form
                 a verify link carries (both are accepted since 2.0.0).
-            qr_mac: The verify URL's ``?m=`` anti-fake code. Documents sealed
+            qr_mac: The verify URL's ``m=`` anti-fake code. Documents sealed
                 with one do not open without it. ``parse_verify_url()`` gives
                 all three values from a scanned URL.
         """
@@ -397,7 +397,7 @@ class ValidPayClient:
         if qr_mac is not None and not _QR_MAC_RE.match(qr_mac):
             raise ValidPayError(
                 "invalid_argument",
-                "qr_mac must be the verify URL's `?m=` value (8-16 characters of A-Z a-z 0-9 _ -)",
+                "qr_mac must be the verify URL's `m=` value (8-16 characters of A-Z a-z 0-9 _ -)",
             )
         # A verify link carries the key as base64url; accept it as given.
         key = _from_base64url(key)

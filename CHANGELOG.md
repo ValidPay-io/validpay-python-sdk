@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not seal a document.
 - **The anti-fake code is kept.** The seal result carries `qr_mac`, the
   one-time code the KeyHalve rail issues at sealing; the verify URL must carry
-  it (`?m=`) or the document does not open. `CreateIntentResult.verify_url()`,
+  it (`m=`) or the document does not open. `CreateIntentResult.verify_url()`,
   `build_verify_url(..., qr_mac=)` and `embed_qr(..., qr_mac=)` put it there.
 - `verify_intent(..., qr_mac=)` sends the code to the rail and checks the
   rail's content binding against the encrypted copy received. The rail's

@@ -57,7 +57,7 @@ print(verification.status)           # "active" (a revoked document raises; see 
 ### The anti-fake code (`qr_mac`)
 
 When a document is sealed, the KeyHalve rail issues a short code for it,
-**once**. It must be part of the verify URL (`?m=`) the QR carries, or the
+**once**. It must be part of the verify URL (`m=`) the QR carries, or the
 document does not open. `result.verify_url()` and `embed_qr(..., qr_mac=...)`
 put it there for you. Keep it with the document; it cannot be issued again.
 

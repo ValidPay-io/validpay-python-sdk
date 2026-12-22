@@ -95,15 +95,20 @@ def build_verify_url(
     base_url: str = "https://verify.keyhalve.com",
     *,
     qr_mac: Optional[str] = None,
+    tenant: Optional[str] = None,
+    require_qr_mac: bool = False,
 ) -> str:
     """Build the verify URL the QR encodes::
 
-        <base_url>/verify/<retrieval_id>?m=<qr_mac>#key=<base64url(key)>
+        <base_url>/verify/<retrieval_id>[?t=<tenant>][&m=<qr_mac>]#key=<base64url(key)>
+
+    (with no tenant the code comes first, as ?m=)
 
     ``qr_mac`` is the document's one-time anti-fake code from the seal
     result (``CreateIntentResult.qr_mac``); without it the document does not
-    open. The key rides in the URL FRAGMENT (``#key=``), which browsers never
-    send to any server.
+    open. ``tenant``: Tenant slug for the branded verify page — emitted as
+    ``?t=`` (e.g. ``"validpay"``). The key rides in the URL FRAGMENT
+    (``#key=``), which browsers never send to any server.
     """
     if not retrieval_id:
         raise ValidPayError("invalid_argument", "retrieval_id is required")
@@ -114,8 +119,23 @@ def build_verify_url(
             "invalid_argument",
             "qr_mac must be the seal result's qr_mac (8-16 characters of A-Z a-z 0-9 _ -)",
         )
+    # W8 (Dec 22), behind an option that is off by default (today's
+    # behaviour): with require_qr_mac=True a link without the anti-fake code
+    # is refused with a typed error instead of being built.
+    if require_qr_mac and qr_mac is None:
+        raise ValidPayError(
+            "qr_mac_required",
+            "qr_mac must be the seal result's qr_mac (8-16 characters of A-Z a-z 0-9 _ -)",
+        )
+    if tenant is not None and tenant == "":
+        raise ValidPayError("invalid_argument", "tenant must be non-empty when given")
     base = base_url.rstrip("/")
-    query = f"?m={quote(qr_mac, safe='')}" if qr_mac else ""
+    params = []
+    if tenant is not None:
+        params.append(f"t={quote(tenant, safe='')}")
+    if qr_mac:
+        params.append(f"m={quote(qr_mac, safe='')}")
+    query = f"?{'&'.join(params)}" if params else ""
     return f"{base}/verify/{quote(retrieval_id, safe='')}{query}#key={_to_base64url(key)}"
 
 
@@ -194,6 +214,8 @@ def embed_qr(
     placement: QrPlacement,
     *,
     qr_mac: Optional[str] = None,
+    tenant: Optional[str] = None,
+    require_qr_mac: bool = False,
     base_url: str = "https://verify.keyhalve.com",
     error_correction: str = "M",
     margin: int = 2,
@@ -219,7 +241,8 @@ def embed_qr(
         )
 
     ``qr_mac`` is the seal result's one-time anti-fake code; without it the
-    QR does not open the document.
+    QR does not open the document. ``tenant``: Tenant slug for the branded
+    verify page — emitted as ``?t=`` (e.g. ``"validpay"``).
     """
     if not pdf_bytes:
         raise ValidPayError("invalid_argument", "pdf_bytes must be non-empty")
@@ -243,7 +266,9 @@ def embed_qr(
             f"error_correction must be one of {tuple(ec_map)}, got {error_correction!r}",
         )
 
-    url = build_verify_url(retrieval_id, key, base_url, qr_mac=qr_mac)
+    url = build_verify_url(
+        retrieval_id, key, base_url, qr_mac=qr_mac, tenant=tenant, require_qr_mac=require_qr_mac
+    )
     qr = qrcode.QRCode(error_correction=ec_map[error_correction], border=margin)
     qr.add_data(url)
     qr.make(fit=True)
