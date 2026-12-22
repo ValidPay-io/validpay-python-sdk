@@ -109,6 +109,8 @@ def build_verify_url(
     open. ``tenant``: Tenant slug for the branded verify page — emitted as
     ``?t=`` (e.g. ``"validpay"``). The key rides in the URL FRAGMENT
     (``#key=``), which browsers never send to any server.
+
+    ``require_qr_mac``: when true, a missing ``qr_mac`` raises ``qr_mac_required`` instead of building a link the document cannot be opened with.
     """
     if not retrieval_id:
         raise ValidPayError("invalid_argument", "retrieval_id is required")
@@ -243,6 +245,8 @@ def embed_qr(
     ``qr_mac`` is the seal result's one-time anti-fake code; without it the
     QR does not open the document. ``tenant``: Tenant slug for the branded
     verify page — emitted as ``?t=`` (e.g. ``"validpay"``).
+
+    ``require_qr_mac``: when true, a missing ``qr_mac`` raises ``qr_mac_required`` instead of building a link the document cannot be opened with.
     """
     if not pdf_bytes:
         raise ValidPayError("invalid_argument", "pdf_bytes must be non-empty")

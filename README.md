@@ -61,6 +61,8 @@ When a document is sealed, the KeyHalve rail issues a short code for it,
 document does not open. `result.verify_url()` and `embed_qr(..., qr_mac=...)`
 put it there for you. Keep it with the document; it cannot be issued again.
 
+Pass `tenant="validpay"` to get the API's own form, `…/verify/<id>?t=validpay&m=<code>#key=…`; without it the link is `…/verify/<id>?m=<code>#key=…`. Both open.
+
 A verifier holding a scanned URL can read all three values from it:
 
 ```python

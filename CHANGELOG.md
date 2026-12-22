@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `build_verify_url` takes `tenant`: with it the link is the API's own form (`?t=<tenant>&m=`); without it, as before.
+- `require_qr_mac=True` refuses a link or a stamped QR without the anti-fake code (`qr_mac_required`).
 - `verify_webhook_signature()` checks the `X-ValidPay-Signature` header of a
   webhook delivery (HMAC-SHA256 over `t.<raw body>`, constant-time compare,
   five-minute window), the same rules as the Node SDK.
@@ -34,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Texts that named the verify URL's code `?m=` now say `m=`.
 - **Every QR `embed_qr()` stamps has one line under it,
   `verify.keyhalve.com`**, as on the website. The QR and its place are
   unchanged.

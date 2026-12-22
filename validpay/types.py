@@ -32,7 +32,10 @@ class CreateIntentResult:
         require_qr_mac: bool = False,
     ) -> str:
         """The URL the QR encodes: ``<base>/verify/<id>[?t=<tenant>][&m=<qr_mac>]#key=<key>``
-        (with no tenant the code comes first, as ?m=)."""
+        (with no tenant the code comes first, as ?m=).
+
+        ``require_qr_mac``: when true, a missing ``qr_mac`` raises ``qr_mac_required`` instead of building a link the document cannot be opened with.
+        """
         from .pdf import build_verify_url
 
         return build_verify_url(

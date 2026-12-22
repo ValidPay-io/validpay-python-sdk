@@ -13,7 +13,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 ALLOWED = {
-    "README.md": ["print(result.verify_url())  # https://verify.keyhalve.com/verify/vp_...?m=...#key=..."],
+    "README.md": [
+        "print(result.verify_url())  # https://verify.keyhalve.com/verify/vp_...?m=...#key=...",
+        # His approved words (W-88: a, Dec 22): the no-tenant link, as it is written.
+        'Pass `tenant="validpay"` to get the API\'s own form, `…/verify/<id>?t=validpay&m=<code>#key=…`; without it the link is `…/verify/<id>?m=<code>#key=…`. Both open.',
+    ],
     "validpay/pdf.py": ["(with no tenant the code comes first, as ?m=)"],
     "validpay/types.py": ["(with no tenant the code comes first, as ?m=)."],
     "validpay/rail.py": ["mac_query = f\"?m={quote(qr_mac, safe='')}\" if qr_mac is not None else \"\""],
@@ -37,7 +41,8 @@ def test_every_remaining_question_mark_m_is_true():
             if "?m=" in line and not any(a in line for a in ALLOWED.get(f, [])):
                 stray.append(f"{f}:{i}: {line.strip()}")
     for line in _changelog_current_release().splitlines():
-        if "?m=" in line:
+        # His approved change-list line (W-88: a, Dec 22) names the old text.
+        if "?m=" in line and line != "- Texts that named the verify URL's code `?m=` now say `m=`.":
             stray.append(f"CHANGELOG.md [2.0.0]: {line.strip()}")
     assert stray == []
 
