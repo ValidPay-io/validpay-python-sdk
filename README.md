@@ -226,9 +226,21 @@ be standard base64 or the base64url form a verify link carries.
 ### Errors
 
 Every SDK and API error is a `ValidPayError` with `code` (for example
-`unauthorized`, `not_found`, `decryption_failed`, `qr_mac_required`,
+`invalid_api_key`, `not_found`, `decryption_failed`, `qr_mac_required`,
 `qr_mac_invalid`, `retired`), `status` (the HTTP status, when the API
-answered) and `details`.
+answered) and `details` (the response body). When the API refused the call,
+`message` ends with the API's own sentence, which says what to do next.
+
+| `code` | HTTP | Meaning |
+|---|---|---|
+| `missing_api_key` / `invalid_api_key` | 401 | No API key was sent, or it is not a live key. |
+| `api_key_expired` | 401 | The key has ended; create a new key in the developer console. |
+| `insufficient_scope` | 403 | The key lacks the permission named in `details["required_scope"]`. |
+| `verified_account_required` | 403 | This document type can only be sealed by a verified account (`details["verify_url"]`). |
+| `email_not_confirmed` | 403 | Confirm the account's e-mail address before sealing. |
+| `document_limit_reached` | 402 | The month's document limit is used (`details["upgrade_url"]`). |
+| `payment_overdue` | 402 | Sealing is paused until the last payment goes through; sealed documents still verify. |
+| `rate_limited` | 429 | Too many requests; `retry_after` is the number of seconds to wait. The SDK does not retry by itself. |
 
 `rail_binding_missing` means the API says this document's rail piece is
 content-bound but the rail's answer carries no content binding: treat the
@@ -237,6 +249,26 @@ document as not genuine.
 `qr_mac_missing` means the API sealed the document but returned no anti-fake
 code, so no working verify URL can be built: revoke that `retrieval_id`
 (given in `details`) and seal again.
+
+### Webhooks: `verify_webhook_signature(header_value, raw_body, secret)`
+
+Every webhook delivery carries `X-ValidPay-Signature: t=<seconds>,v1=<hex>`.
+Check it against the raw request body, before parsing it:
+
+```python
+from validpay import verify_webhook_signature
+
+result = verify_webhook_signature(
+    request.headers.get("X-ValidPay-Signature"),
+    request.get_data(),          # the raw bytes as received
+    WEBHOOK_SECRET,
+)
+if not result.valid:
+    abort(400)                   # result.reason says why
+```
+
+It refuses a missing or malformed header, a wrong signature, and a time more
+than five minutes from now (`tolerance_seconds=` to change it).
 
 ### Low-level crypto
 

@@ -41,6 +41,12 @@ from .pdf import (
     resolve_qr_rect,
 )
 from .types import CreateIntentResult, VerifyIntentResult
+from .webhook import (
+    DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+    SIGNATURE_HEADER,
+    WebhookVerifyResult,
+    verify_webhook_signature,
+)
 
 __all__ = [
     "ValidPayClient",
@@ -72,6 +78,10 @@ __all__ = [
     "ParsedVerifyUrl",
     "resolve_qr_rect",
     "embed_qr",
+    "verify_webhook_signature",
+    "WebhookVerifyResult",
+    "SIGNATURE_HEADER",
+    "DEFAULT_WEBHOOK_TOLERANCE_SECONDS",
 ]
 
 __version__ = "2.0.0"

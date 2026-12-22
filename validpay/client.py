@@ -957,15 +957,67 @@ class ValidPayClient:
         if not response.ok:
             err_body = parsed if parsed is not None else text
             code = "http_error"
+            api_message = ""
             if isinstance(err_body, dict):
                 err_code = err_body.get("error")
                 if isinstance(err_code, str):
                     code = err_code
+                # The API's own sentence says what to do (get verified,
+                # confirm the e-mail, update the payment method, wait).
+                msg = err_body.get("message")
+                if isinstance(msg, str):
+                    api_message = msg.strip()
+            retry_after = (
+                _retry_after_seconds(getattr(response, "headers", None), err_body)
+                if response.status_code == 429
+                else None
+            )
+            message = f"ValidPay API {method} {path} failed: {response.status_code}"
+            if code != "http_error":
+                message += f" {code}"
+            if api_message:
+                message += f" - {api_message}"
+            elif retry_after is not None:
+                message += f" - try again in {retry_after}s"
             raise ValidPayError(
                 code,
-                f"ValidPay API {method} {path} failed: {response.status_code}",
+                message,
                 status=response.status_code,
                 details=err_body,
+                retry_after=retry_after,
             )
 
         return parsed
+
+
+def _retry_after_seconds(headers: Any, body: Any) -> Optional[int]:
+    """Seconds to wait from a 429: the ``Retry-After`` header (seconds or an
+    HTTP date), else the body's ``retry_after_seconds``; ``None`` when neither
+    is readable."""
+    raw = None
+    if headers is not None:
+        try:
+            raw = headers.get("Retry-After") or headers.get("retry-after")
+        except Exception:  # pragma: no cover - a header object without .get
+            raw = None
+    if isinstance(raw, str) and raw.strip():
+        raw = raw.strip()
+        if raw.isdigit():
+            return int(raw)
+        try:
+            from email.utils import parsedate_to_datetime
+            import datetime as _dt
+
+            when = parsedate_to_datetime(raw)
+            if when is not None:
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=_dt.timezone.utc)
+                delta = (when - _dt.datetime.now(_dt.timezone.utc)).total_seconds()
+                return max(0, int(-(-delta // 1)))
+        except (TypeError, ValueError):
+            pass
+    if isinstance(body, dict):
+        s = body.get("retry_after_seconds")
+        if isinstance(s, (int, float)) and not isinstance(s, bool) and s >= 0:
+            return int(-(-s // 1))
+    return None

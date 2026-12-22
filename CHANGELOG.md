@@ -25,8 +25,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   genuine).
 - Documents sealed before keep verifying; nothing to change for them.
 
+### Added
+
+- `verify_webhook_signature()` checks the `X-ValidPay-Signature` header of a
+  webhook delivery (HMAC-SHA256 over `t.<raw body>`, constant-time compare,
+  five-minute window), the same rules as the Node SDK.
+- `ValidPayError.retry_after`: on a 429, the seconds the API asks you to wait.
+
 ### Changed
 
+- An API refusal now says what to do: `ValidPayError.message` ends with the
+  API's own sentence, and `code` / `status` / `details` are the API's. The
+  README lists the codes: `verified_account_required`,
+  `email_not_confirmed`, `payment_overdue`, `document_limit_reached`,
+  `api_key_expired`, `insufficient_scope`, `missing_api_key`,
+  `invalid_api_key`, `rate_limited`.
 - **`create_intent()` and `create_file_intent()` seal with End-Cell by
   default** (the three-way key split). The API has refused the old
   single-key and two-share seals since 2026-07-22, so 1.6.0's defaults could
