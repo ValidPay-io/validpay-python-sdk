@@ -240,7 +240,7 @@ def build_aad(
     """Canonical AAD for AES-GCM metadata binding (Prompt 097 M-5).
 
     Binds ``document_type`` and the validity window so a compromised
-    server cannot silently alter them (e.g. change "check" to "other"). The
+    server cannot silently alter them (e.g. change "invoice" to "other"). The
     output MUST be byte-identical across every SDK and the website verifier,
     so:
 
