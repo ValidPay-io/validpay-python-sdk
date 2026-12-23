@@ -42,11 +42,12 @@ _MARKS = rb"()<>\[\]{}/%"
 _WORD = rb"[^" + re.escape(_SPACE) + _MARKS + rb"]"
 
 #: The next thing of a drawing: some numbers (not more than 99 at once: the pattern
-#: remembers each), or one other word, mark or comment; nothing at its end.
+#: remembers each), or one text without a bracket or backslash in it, or one other word,
+#: mark or comment; nothing at its end.
 _NEXT = re.compile(
     rb"[" + re.escape(_SPACE) + rb"]*(?:"
     rb"(?P<numbers>(?:[0-9.+-]+(?!" + _WORD + rb")[" + re.escape(_SPACE) + rb"]*){1,99})"
-    rb"|(?P<thing>%[^\r\n]*|<<|>>|[()<>\[\]{}]|/" + _WORD + rb"*|" + _WORD + rb"+|\Z))"
+    rb"|(?P<thing>\([^()\\]*\)|%[^\r\n]*|<<|>>|[()<>\[\]{}]|/" + _WORD + rb"*|" + _WORD + rb"+|\Z))"
 )
 _IN_TEXT = re.compile(rb"\\.|[()]", re.DOTALL)
 
@@ -126,7 +127,9 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
             continue
         unused, given = given, True
         is_name = first == b"/"
-        if first == b"(":
+        if first == b"(" and thing != b"(":
+            pass  # A whole text.
+        elif first == b"(":
             depth = 1  # A text can have brackets in it.
             for mark in _IN_TEXT.finditer(drawing, at):
                 depth += {b"(": 1, b")": -1}.get(mark[0], 0)
