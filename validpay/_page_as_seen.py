@@ -11,7 +11,9 @@ sheet.
 
 Which part is shown is decided as pdf.js decides it, for broken pages too: a crop
 that is no rectangle, is empty or misses the sheet counts as none, and one larger
-than the sheet ends at the sheet's edges.
+than the sheet ends at the sheet's edges. (An entry that is null counts as left
+out, as the PDF standard has it: what the file says for all its pages holds then.
+pdf.js takes it for a broken one.)
 """
 
 from __future__ import annotations
@@ -53,11 +55,24 @@ def _number(value: Any) -> float:
     return float(value)
 
 
+def _said(page: Any, name: str) -> Any:
+    """What the page says of itself, or its branch of the file for all pages in it.
+    Raises when nobody says anything."""
+    from pypdf.generic import NullObject
+
+    for _ in range(100):  # A file whose branches turn back on themselves is no reason to stay here.
+        value = page[name] if name in page else None
+        if value is not None and not isinstance(value, NullObject):
+            return value
+        page = page["/Parent"]
+    raise KeyError(name)
+
+
 def _box(page: Any, name: str) -> Optional[_Box]:
     """A box as the page gives it, its corners put in order; None when it is
     missing, broken or empty."""
     try:
-        x0, y0, x1, y1 = (_number(value) for value in page[name])
+        x0, y0, x1, y1 = (_number(value) for value in _said(page, name))
     except Exception:  # none, or not four numbers
         return None
     box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
@@ -75,7 +90,7 @@ def _shown_box(page: Any) -> _Box:
 def _turn(page: Any) -> int:
     """How far the page is turned when shown, clockwise: 0, 90, 180 or 270."""
     try:
-        turn = _number(page["/Rotate"])
+        turn = _number(_said(page, "/Rotate"))
     except Exception:  # none, or not a number
         return 0
     return int(turn) % 360 if turn % 90 == 0 else 0

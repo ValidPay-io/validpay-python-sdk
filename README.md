@@ -126,7 +126,10 @@ about 10pt under a 1in QR and 16pt under a 2in one: keep that strip of the page
 clear. When the QR sits too low for it, the line goes just above the QR.
 
 Using another PDF library? `build_verify_url(...)` and
-`resolve_qr_rect(placement, page_w_pt, page_h_pt)` have no dependencies.
+`resolve_qr_rect(placement, page_w_pt, page_h_pt)` have no dependencies. The
+page's size is its size as a viewer shows it. On a cropped or rotated page, PDF
+libraries draw in the coordinates of the whole, unrotated sheet: convert the
+rectangle, or let `embed_qr` place it.
 
 ### Validity window
 

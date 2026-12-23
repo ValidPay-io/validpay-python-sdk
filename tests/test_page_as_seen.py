@@ -1,9 +1,9 @@
 """Where the QR lands on a page that is cropped, turned, or both: on the spot its
 reader sees, upright, with its line under it.
 
-The pages are the ones that every kit, the website and the API are held to
-(pages-as-seen.json). What is drawn is read back from the finished file and
-looked at the way a viewer shows it, by the numbers written down in SHOWN.
+The pages are those of pages-as-seen.json, the same file as in the Node SDK. What
+is drawn is read back from the finished file and looked at the way a viewer shows
+it, by the numbers written down in SHOWN.
 
 And pages whose own drawing leaves something open, or that share their drawing
 (validpay/_left_open.py): the QR lands where it lands on any other page.
@@ -12,6 +12,7 @@ And pages whose own drawing leaves something open, or that share their drawing
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,8 @@ pytestmark = pytest.mark.skipif(
     reason="validpay[pdf] extras not installed",
 )
 
-PAGES = json.loads(Path(__file__).with_name("pages-as-seen.json").read_text(encoding="utf-8"))["pages"]
+TABLE = json.loads(Path(__file__).with_name("pages-as-seen.json").read_text(encoding="utf-8"))
+PAGES, NULLS = TABLE["pages"], TABLE["nulls"]
 
 LETTER = (0, 0, 612, 792, 0, 1)
 #: What a viewer shows of each page: left, bottom, right, top on the sheet, the
@@ -56,6 +58,9 @@ SHOWN = {
     "a turn of 45": LETTER,
     "a turn that is no number": LETTER,
     "a unit of zero": LETTER,
+    "a page that names no sheet": LETTER,
+    "a sheet of three numbers": LETTER,
+    "boxes whose numbers stand elsewhere in the file": (90, 500, 522, 698, 0, 1),
 }
 #: Page drawings that leave something open, the same as in the Node SDK's tests.
 LEFT_OPEN = json.loads(Path(__file__).with_name("pages-left-open.json").read_text(encoding="utf-8"))
@@ -84,6 +89,15 @@ def _stream(steps: bytes) -> bytes:
 def _pdf(*rows) -> bytes:
     """A file of these pages, each entry written as the table gives it. Each page
     hangs in a branch of its own, for what is said "for the whole file"."""
+    elsewhere = []
+
+    def said(row):
+        """A number in braces stands in an object of its own."""
+        for number in re.findall(r"\{(\d+)\}", row["page"]):
+            elsewhere.append(number)
+        places = iter(range(3 + 3 * len(rows) + len(elsewhere) - row["page"].count("{"), 10**6))
+        return re.sub(r"\{\d+\}", lambda _: f"{next(places)} 0 R", row["page"])
+
     branches = " ".join(f"{3 + 3 * i} 0 R" for i in range(len(rows)))
     objects = ["<< /Type /Catalog /Pages 2 0 R >>",
                f"<< /Type /Pages /Kids [{branches}] /Count {len(rows)} >>"]
@@ -91,10 +105,10 @@ def _pdf(*rows) -> bytes:
         branch = 3 + 3 * i
         objects += [
             f"<< /Type /Pages /Parent 2 0 R /Kids [{branch + 1} 0 R] /Count 1 {row.get('file', '')} >>",
-            f"<< /Type /Page /Parent {branch} 0 R /Contents {branch + 2} 0 R {row['page']} >>",
+            f"<< /Type /Page /Parent {branch} 0 R /Contents {branch + 2} 0 R {said(row)} >>",
             _stream(b"0.5 g 10 10 20 20 re f"),
         ]
-    return _file(objects)
+    return _file(objects + elsewhere)
 
 
 def _drawn(pieces, *contents) -> bytes:
@@ -278,6 +292,20 @@ def test_a_place_off_the_part_that_is_shown_is_refused(name):
     for x, y in ((width - 71.99, 0), (0, height - 71.99), (-0.01, 0), (0, -0.01)):
         with pytest.raises(ValidPayError, match="off the page"):
             _stamp(_pdf(row), QrPlacement(x=x, y=y, width=72))
+
+
+@pytest.mark.parametrize("x, width", [(float("nan"), 72), (36, float("nan")), (float("inf"), 72)])
+def test_a_place_that_is_no_number_is_refused(x, width):
+    with pytest.raises(ValidPayError, match="off the page"):
+        _stamp(_pdf(PAGES[0]), QrPlacement(x=x, y=36, width=width))
+
+
+@pytest.mark.parametrize("row", NULLS, ids=lambda row: row["name"])
+def test_an_entry_that_is_null_counts_as_left_out(row):
+    from pypdf import PdfReader
+
+    seen = page_as_seen(PdfReader(io.BytesIO(_pdf(row))).pages[0])
+    assert [seen.width, seen.height] == row["seen"]
 
 
 @pytest.mark.parametrize("unit", [10**306, 10**400], ids=["the page would be", "it is itself"])

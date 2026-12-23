@@ -71,7 +71,8 @@ class QrPlacement:
 
 @dataclass(frozen=True)
 class ResolvedQrRect:
-    """A QR rectangle in PDF's bottom-left-origin point space."""
+    """Where the QR lies on a page as a viewer shows it, in points from the page's
+    bottom left corner."""
 
     x: float  # left edge from the page left, in points
     y: float  # bottom edge from the page bottom, in points
@@ -162,8 +163,10 @@ def resolve_qr_rect(
     page_width_pt: float,
     page_height_pt: float,
 ) -> ResolvedQrRect:
-    """Convert a :class:`QrPlacement` into PDF's bottom-left-origin point
-    rectangle for a page of the given size.
+    """Convert a :class:`QrPlacement` into points from the bottom left corner of
+    a page of the given size: the page as a viewer shows it. On a cropped or
+    rotated page these are not the sheet's own coordinates, in which a PDF
+    library draws; :func:`embed_qr` converts them.
 
     This is the EXACT conversion the website "Try it" tool uses, so copied
     coordinates land in the same place. Pure and dependency-free.
@@ -281,12 +284,14 @@ def embed_qr(
             "(1in) recommended minimum; it may be hard to scan once printed.",
             stacklevel=2,
         )
-    if (
-        rect.x < -_LAST_DIGIT_PT
-        or rect.y < -_LAST_DIGIT_PT
-        or rect.x + rect.size > page_w + _LAST_DIGIT_PT
-        or rect.y + rect.size > page_h + _LAST_DIGIT_PT
-    ):
+    # (Asked so that a place that is no number is refused as well.)
+    on_the_page = (
+        rect.x >= -_LAST_DIGIT_PT
+        and rect.y >= -_LAST_DIGIT_PT
+        and rect.x + rect.size <= page_w + _LAST_DIGIT_PT
+        and rect.y + rect.size <= page_h + _LAST_DIGIT_PT
+    )
+    if not on_the_page:
         raise ValidPayError(
             "invalid_argument",
             "placement puts the QR (partly) off the page — check x/y/width against the page size",
