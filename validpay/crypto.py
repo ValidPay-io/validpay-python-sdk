@@ -234,6 +234,18 @@ def decrypt(blob: str, key: str, aad: str | None = None) -> str:
     return decrypt_bytes(blob, key, aad).decode("utf-8")
 
 
+def require_whole_text(name: str, text: str) -> None:
+    """Half of a character (a lone surrogate) is no text: the API would keep another
+    sign in its place."""
+    try:
+        str(text).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValidPayError(
+            "invalid_argument",
+            f"{name} holds half of a character (a lone surrogate): it must be whole text",
+        ) from exc
+
+
 def build_aad(
     document_type: str,
     valid_from: str | None = None,
@@ -255,22 +267,14 @@ def build_aad(
         verification of legitimate time-locked documents. Epoch ms parse
         identically on both sides regardless of ISO formatting.
     """
+    # (With half of a character in it no kit could open the document any more.)
+    require_whole_text("document_type", document_type)
     payload = {
         "document_type": document_type,
         "valid_from": _epoch_ms(valid_from),
         "valid_until": _epoch_ms(valid_until),
     }
-    aad = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-    try:
-        aad.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        # Half of a character is no text: the API would keep another sign in its place,
-        # and no kit could open the document any more.
-        raise ValidPayError(
-            "invalid_argument",
-            "document_type holds half of a character (a lone surrogate): it must be whole text",
-        ) from exc
-    return aad
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)

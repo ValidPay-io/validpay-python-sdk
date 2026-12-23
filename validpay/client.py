@@ -27,6 +27,7 @@ from .crypto import (
     split_key_pieces,
     combine_key_pieces,
 )
+from .crypto import require_whole_text as _require_whole_text
 from .errors import ValidPayError
 from .pdf import _from_base64url
 from .rail import QR_MAC_RE as _QR_MAC_RE
@@ -197,6 +198,9 @@ class ValidPayClient:
     ) -> CreateIntentResult:
         if not document_type:
             raise ValidPayError("invalid_argument", "document_type is required")
+        # (Two of a platform's customers could become one.)
+        for field, text in (on_behalf_of or {}).items():
+            _require_whole_text(f"on_behalf_of[{field!r}]", text)
         # Second reader on the kits: the API accepts only ...Z times; the
         # same converted value is bound into the encryption below.
         valid_from = _to_api_time(valid_from)

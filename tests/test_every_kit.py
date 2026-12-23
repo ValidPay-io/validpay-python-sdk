@@ -60,14 +60,35 @@ class _Answer:
         return self.body
 
 
-@pytest.mark.parametrize("document_type", ["permit \ud83d", "\ude00 permit", "\ud83d\ude00"], ids=ascii)
-def test_half_of_a_character_in_the_type_is_refused_and_nothing_is_sent(document_type):
+def _is_refused(name, seal):
+    with pytest.raises(ValidPayError) as exc:
+        seal(ValidPayClient("k", session=_Session()))  # type: ignore[arg-type]  # no answer for any request
+    assert exc.value.code == "invalid_argument"
+    assert exc.value.message == f"{name} holds half of a character (a lone surrogate): it must be whole text"
+
+
+HALVES = pytest.mark.parametrize("half", ["permit \ud83d", "\ude00 permit", "\ud83d\ude00"], ids=ascii)
+
+
+@HALVES
+def test_half_of_a_character_in_the_type_is_refused_and_nothing_is_sent(half):
     # The API would keep U+FFFD in its place, and no kit could open the document.
-    kit = ValidPayClient("k", session=_Session())  # type: ignore[arg-type]  # no answer for any request
-    for seal in (lambda: kit.create_intent(document_type, {"n": 1}), lambda: kit.create_file_intent(document_type, b"%PDF-1.7")):
-        with pytest.raises(ValidPayError) as exc:
-            seal()
-        assert exc.value.code == "invalid_argument"
+    _is_refused("document_type", lambda kit: kit.create_intent(half, {"n": 1}))
+    _is_refused("document_type", lambda kit: kit.create_file_intent(half, b"%PDF-1.7"))
+
+
+@HALVES
+@pytest.mark.parametrize("field", ["ref", "name"])
+def test_and_in_whom_a_platform_seals_for(field, half):
+    of = {"ref": "cust_42", "name": "Smith", field: half}
+    _is_refused(f"on_behalf_of['{field}']", lambda kit: kit.create_intent("permit", {"n": 1}, on_behalf_of=of))
+    _is_refused(f"on_behalf_of['{field}']", lambda kit: kit.create_file_intent("permit", b"%PDF-1.7", on_behalf_of=of))
+
+
+@pytest.mark.parametrize("text", ["permit \U0001f600", "\U00020bb7 permit"], ids=ascii)
+def test_a_sign_outside_the_first_65536_is_whole_text_and_seals(text):
+    kit = ValidPayClient("k", session=_Session(_Answer({"retrieval_id": "vp_1", "qr_mac": "Abc123_-"})))  # type: ignore[arg-type]
+    assert kit.create_intent(text, {"n": 1}, on_behalf_of={"ref": text, "name": text}).retrieval_id == "vp_1"
 
 
 def _open(bound: str, shown: dict, road: str):
