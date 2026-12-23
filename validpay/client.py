@@ -11,6 +11,7 @@ from ._timelock import compute_time_lock_status as _compute_time_lock_status
 from ._timelock import to_api_time as _to_api_time
 from ._timelock import validate_time_lock as _validate_time_lock
 from .crypto import (
+    aad_before_2_0,
     build_aad,
     build_key_map,
     combine_key_shares,
@@ -65,17 +66,20 @@ def _verify_commitment(data: Mapping[str, Any]) -> bool:
     return True
 
 
-def _aad_for(data: Mapping[str, Any]) -> Optional[str]:
-    """AAD to pass to decrypt (Prompt 097 M-5). For v2 intents, reconstruct it
-    from the server-returned metadata so a server that altered document_type
-    or the validity window fails the GCM tag check. None for legacy v1."""
-    if not isinstance(data.get("encryption_version"), int) or data["encryption_version"] < 2:
-        return None
-    return build_aad(
-        data.get("document_type", ""),
-        data.get("valid_from"),
-        data.get("valid_until"),
-    )
+def _open(data: Mapping[str, Any], key: str) -> bytes:
+    """Decrypt a document. From encryption version 2 on, its metadata is bound
+    into the encryption (Prompt 097 M-5): it is rebuilt from what the server
+    returned, so a server that altered document_type or the validity window
+    fails the GCM tag check."""
+    blob, version = data["encrypted_payload"], data.get("encryption_version")
+    if not isinstance(version, int) or version < 2:
+        return decrypt_bytes(blob, key)
+    bound = (data.get("document_type", ""), data.get("valid_from"), data.get("valid_until"))
+    try:
+        return decrypt_bytes(blob, key, build_aad(*bound))
+    except ValidPayError:
+        pass  # sealed by this kit before 2.0.0, or not to be opened
+    return decrypt_bytes(blob, key, aad_before_2_0(*bound))
 
 
 class ValidPayClient:
@@ -478,9 +482,7 @@ class ValidPayClient:
         # needs the plaintext. Legacy v1 intents skip this check.
         integrity_verified = _verify_commitment(data)
 
-        # M-5: pass the reconstructed AAD for v2 intents so altered metadata
-        # fails the GCM tag check.
-        decrypted_bytes = decrypt_bytes(data["encrypted_payload"], key, _aad_for(data))
+        decrypted_bytes = _open(data, key)
 
         # Second reader on the kits (item 4): a file seal (create_file_intent,
         # or the dashboard) carries file metadata; its payload is the original
@@ -581,8 +583,7 @@ class ValidPayClient:
         integrity_verified = _verify_commitment(data)
 
         full_key = combine_key_shares(share_a, share_b)
-        # M-5: AAD bound for v2 intents.
-        decrypted = decrypt(data["encrypted_payload"], full_key, _aad_for(data))
+        decrypted = _open(data, full_key).decode("utf-8")
 
         try:
             payload = json.loads(decrypted)

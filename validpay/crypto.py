@@ -12,10 +12,12 @@ import base64
 import hashlib
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from ._timelock import parse_iso
 from .errors import ValidPayError
 
 _KEY_BYTES = 32
@@ -245,7 +247,8 @@ def build_aad(
     so:
 
       - keys are emitted in a fixed order (document_type, valid_from, valid_until);
-      - JSON is compact (no spaces) — matches JS ``JSON.stringify``;
+      - JSON is compact (no spaces), and a letter outside ASCII is written as
+        itself, not as ``\\uXXXX`` — matches JS ``JSON.stringify``;
       - timestamps are normalized to **epoch milliseconds** rather than raw
         ISO strings. The server reformats timestamps (``2026-08-01T00:00:00Z``
         becomes ``...:00.000Z``), so binding the raw string would break
@@ -257,17 +260,38 @@ def build_aad(
         "valid_from": _epoch_ms(valid_from),
         "valid_until": _epoch_ms(valid_until),
     }
-    return json.dumps(payload, separators=(",", ":"))
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _epoch_ms(iso: str | None) -> int | None:
+    """Whole milliseconds, cut as JavaScript's ``Date.parse`` cuts them. (As a
+    float the product falls just under the whole number for some dates.)"""
     if not iso:
         return None
-    from datetime import datetime
+    return (parse_iso(iso).astimezone(timezone.utc) - _EPOCH) // timedelta(milliseconds=1)
 
-    # Accept the trailing 'Z' (UTC) that fromisoformat rejected before 3.11.
-    parsed = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-    return int(parsed.timestamp() * 1000)
+
+def aad_before_2_0(
+    document_type: str,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+) -> str:
+    """What this kit bound up to 1.6.0, to open what was sealed with it. It binds
+    the same three values, but writes a letter outside ASCII as ``\\uXXXX``, and
+    some dates in 2038 and 2039 one millisecond low."""
+
+    def epoch_ms(iso: str | None) -> int | None:
+        return int(parse_iso(iso).timestamp() * 1000) if iso else None
+
+    payload = {
+        "document_type": document_type,
+        "valid_from": epoch_ms(valid_from),
+        "valid_until": epoch_ms(valid_until),
+    }
+    return json.dumps(payload, separators=(",", ":"))
 
 
 def encrypt_fields(payload: dict, generate_key_fn=None) -> tuple[dict, dict]:

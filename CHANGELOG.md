@@ -74,6 +74,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - QR stamping works on pypdf 7 (the page is stamped through the writer).
 - `__version__` now reports the package version (it said 1.5.0 in 1.6.0).
 
+### Fixed
+
+- **A document whose type has a letter outside ASCII (`"Façade permit"`) opens
+  with every kit and on the website.** The type is bound into the encryption,
+  and from 1.1.0 to 1.6.0 this kit wrote such a letter there in a form of its
+  own: only this kit could open the document, and it could not open one sealed
+  elsewhere. Documents sealed that way still open here; seal them again if they
+  are to open elsewhere.
+- A validity time with milliseconds in 2038 or 2039 could be bound one
+  millisecond low, with the same effect.
+
 ### Added
 
 - `parse_verify_url()` reads the id, key and anti-fake code from a scanned
