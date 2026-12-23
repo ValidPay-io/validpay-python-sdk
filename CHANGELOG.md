@@ -35,8 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Every QR `embed_qr()` stamps has one line under it,
-  `verify.keyhalve.com`**, as on the website. The QR and its place are
-  unchanged.
+  `verify.keyhalve.com`**, as on the website. It does not move the QR.
 - An API refusal now says what to do: `ValidPayError.message` ends with the
   API's own sentence, and `code` / `status` / `details` are the API's. The
   README lists the codes: `verified_account_required`,

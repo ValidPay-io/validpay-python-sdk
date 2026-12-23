@@ -89,11 +89,10 @@ def _pdf(*rows) -> bytes:
     elsewhere = []
 
     def said(row):
-        """A number in braces stands in an object of its own."""
-        for number in re.findall(r"\{(\d+)\}", row["page"]):
-            elsewhere.append(number)
+        """What is in braces stands in an object of its own."""
+        elsewhere.extend(re.findall(r"\{([^}]+)\}", row["page"]))
         places = iter(range(3 + 3 * len(rows) + len(elsewhere) - row["page"].count("{"), 10**6))
-        return re.sub(r"\{\d+\}", lambda _: f"{next(places)} 0 R", row["page"])
+        return re.sub(r"\{[^}]+\}", lambda _: f"{next(places)} 0 R", row["page"])
 
     branches = " ".join(f"{3 + 3 * i} 0 R" for i in range(len(rows)))
     objects = ["<< /Type /Catalog /Pages 2 0 R >>",
@@ -293,11 +292,33 @@ def test_a_place_that_is_no_number_is_refused(x, width):
 
 
 @pytest.mark.parametrize("row", NULLS, ids=lambda row: row["name"])
-def test_an_entry_that_is_null_counts_as_left_out(row):
+def test_a_null_ends_the_search_for_an_entry(row):
+    """As in the viewers. And the finished file, which pypdf writes without the branches,
+    still shows the page that the QR was placed for."""
     from pypdf import PdfReader
 
-    seen = page_as_seen(PdfReader(io.BytesIO(_pdf(row))).pages[0])
-    assert [seen.width, seen.height] == row["seen"]
+    assert len(NULLS) == 5
+    out = _stamp(_pdf(row), QrPlacement(anchor="bottom-right", x=36, y=36, width=72))
+    for pdf in (_pdf(row), out):
+        seen = page_as_seen(PdfReader(io.BytesIO(pdf)).pages[0])
+        assert [seen.width, seen.height] == row["seen"]
+    _expect(_look(out, 0), (612, 792), *_corner("bottom-right", (612, 792), 36, 72), 72)
+
+
+def test_a_file_that_counts_more_pages_than_it_has():
+    """(For an encrypted file, pypdf's reader goes by what the file says.)"""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, NumberObject
+
+    writer = PdfWriter(clone_from=io.BytesIO(_pdf(PAGES[0], PAGES[0])))
+    writer.root_object["/Pages"].get_object()[NameObject("/Count")] = NumberObject(5)
+    writer.encrypt("", "owner", algorithm="RC4-128")
+    file = io.BytesIO()
+    writer.write(file)
+    assert len(PdfReader(file).pages) == 5
+    out = _stamp(file.getvalue(), QrPlacement(anchor="top-left", x=36, y=36, width=72))
+    _expect(_look(out, 0), (612, 792), 36, 36, 72)
+    assert len(PdfReader(io.BytesIO(out)).pages) == 2 and "qr" not in _look(out, 1)
 
 
 @pytest.mark.parametrize("unit", [10**306, 10**400], ids=["the page would be", "it is itself"])
@@ -340,6 +361,36 @@ def test_pages_that_share_their_drawing(first, second):
         for pdf in (alone, out):
             _expect(_look(pdf, i), (612, 792), *_corner(anchor, (612, 792), 36, 72), 72)
             assert [_look(pdf, k)["own"] for k in range(2)] == before
+
+
+@pytest.mark.parametrize("contents", ["[5 0 R null 6 0 R]", "[5 0 R 12 6 0 R]"])
+def test_a_list_that_holds_what_is_no_piece(contents):
+    file = _drawn([b"0.5 g 100 100 50 50 re f", b"0 g 200 300 20 20 re f"], contents)
+    seen = _look(_stamp(file, QrPlacement(anchor="top-left", x=36, y=36, width=72)), 0)
+    _expect(seen, (612, 792), 36, 36, 72)
+    assert len(seen["own"]) == 2
+
+
+def test_a_shared_drawing_has_the_bounds_of_any_other(monkeypatch):
+    """A small file can name one piece again and again."""
+    place = QrPlacement(anchor="top-left", x=36, y=36, width=72)
+
+    def file(many):
+        return _file([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            _stream(b"0 0 5 5 re f"),
+            "[" + "3 0 R " * many + "]",
+            *["<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"] * 2,
+        ])
+
+    _expect(_look(_stamp(file(10_000), place), 0), (612, 792), 36, 36, 72)
+    with pytest.raises(ValidPayError, match="too large to stamp"):
+        _stamp(file(10_001), place)
+    monkeypatch.setattr("validpay._own_drawing._MOST_BYTES", 10 * 13)
+    _stamp(file(10), place)
+    with pytest.raises(ValidPayError, match="too large to stamp"):
+        _stamp(file(11), place)
 
 
 def test_a_shared_drawing_is_read_as_viewers_read_it():

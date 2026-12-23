@@ -4,16 +4,16 @@ the pages of tests/pages-as-seen.json hold this kit to it.
 
 A page can say how it is to be shown: only a part of its sheet (/CropBox, what
 "crop" in a PDF program writes), turned (/Rotate), in a unit of its own
-(/UserUnit); and its sheet can begin elsewhere than at 0,0. Every viewer follows
-that. pypdf merges on the sheet as it lies, and its ``mediabox`` is the whole
-sheet. So the stamp is made for the page as shown, and the matrix lays it on the
-sheet.
+(/UserUnit); and its sheet can begin elsewhere than at 0,0. Viewers follow that
+(not every one the unit). pypdf merges on the sheet as it lies, and its
+``mediabox`` is the whole sheet. So the stamp is made for the page as shown, and
+the matrix lays it on the sheet.
 
 Which part is shown is decided as pdf.js decides it, for broken pages too: a crop
 that is no rectangle, is empty or misses the sheet counts as none, and one larger
-than the sheet ends at the sheet's edges. (An entry that is null counts as left
-out, as the PDF standard has it: what the file says for all its pages holds then.
-pdf.js takes it for a broken one.)
+than the sheet ends at the sheet's edges. A null ends the search for an entry, in
+the page and in what the file says for all its pages, and says nothing: so do
+pdf.js, Chrome's PDFium and pypdf.
 """
 
 from __future__ import annotations
@@ -55,24 +55,11 @@ def _number(value: Any) -> float:
     return float(value)
 
 
-def _said(page: Any, name: str) -> Any:
-    """What the page says of itself, or its branch of the file for all pages in it.
-    Raises when nobody says anything."""
-    from pypdf.generic import NullObject
-
-    for _ in range(100):  # A file whose branches turn back on themselves is no reason to stay here.
-        value = page[name] if name in page else None
-        if value is not None and not isinstance(value, NullObject):
-            return value
-        page = page["/Parent"]
-    raise KeyError(name)
-
-
 def _box(page: Any, name: str) -> Optional[_Box]:
     """A box as the page gives it, its corners put in order; None when it is
     missing, broken or empty."""
     try:
-        x0, y0, x1, y1 = (_number(value) for value in _said(page, name))
+        x0, y0, x1, y1 = (_number(value) for value in page[name])
     except Exception:  # none, or not four numbers
         return None
     box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
@@ -90,7 +77,7 @@ def _shown_box(page: Any) -> _Box:
 def _turn(page: Any) -> int:
     """How far the page is turned when shown, clockwise: 0, 90, 180 or 270."""
     try:
-        turn = _number(_said(page, "/Rotate"))
+        turn = _number(page["/Rotate"])
     except Exception:  # none, or not a number
         return 0
     return int(turn) % 360 if turn % 90 == 0 else 0

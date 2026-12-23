@@ -321,7 +321,8 @@ def embed_qr(
     # then stamp the writer's own page.
     writer = pypdf.PdfWriter(clone_from=io.BytesIO(pdf_bytes))
     page = writer.pages[idx]
-    give_its_own_drawing(page, (writer.pages[i] for i in range(page_count) if i != idx))
+    # (By the writer's own count: a file's /Count can be another number than its pages.)
+    give_its_own_drawing(page, (other for i, other in enumerate(writer.pages) if i != idx))
     if seen.lies_as_shown:
         page.merge_page(stamp)
     else:
