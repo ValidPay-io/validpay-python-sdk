@@ -16,6 +16,7 @@ than the sheet ends at the sheet's edges.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
@@ -80,20 +81,21 @@ def _turn(page: Any) -> int:
     return int(turn) % 360 if turn % 90 == 0 else 0
 
 
-def _unit(page: Any) -> float:
-    """The page's own unit in points (1 unless it says otherwise)."""
+def _unit(page: Any, longest: float) -> float:
+    """The page's own unit in points: 1 unless it says otherwise, and 1 for a unit so
+    large that the page, ``longest`` units long, would have no size."""
     try:
         unit = _number(page["/UserUnit"])
     except Exception:  # none, or not a number
         return 1.0
-    return unit if unit > 0 else 1.0
+    return unit if unit > 0 and math.isfinite(unit * longest) else 1.0
 
 
 def page_as_seen(page: Any) -> PageAsSeen:
     """``page`` is a page of a ``pypdf.PdfReader``: it carries what the file
     says for all its pages too."""
     left, bottom, right, top = _shown_box(page)
-    unit = _unit(page)
+    unit = _unit(page, max(right - left, top - bottom))
     width, height = (right - left) * unit, (top - bottom) * unit
     one = 1 / unit
     turn = _turn(page)

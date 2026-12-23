@@ -4,6 +4,9 @@ reader sees, upright, with its line under it.
 The pages are the ones that every kit, the website and the API are held to
 (pages-as-seen.json). What is drawn is read back from the finished file and
 looked at the way a viewer shows it, by the numbers written down in SHOWN.
+
+And pages whose own drawing leaves something open, or that share their drawing
+(validpay/_left_open.py): the QR lands where it lands on any other page.
 """
 
 import importlib.util
@@ -14,6 +17,8 @@ from pathlib import Path
 import pytest
 
 from validpay import QrPlacement, ValidPayError, embed_qr
+from validpay._left_open import left_open
+from validpay._page_as_seen import PageAsSeen, page_as_seen
 
 pytestmark = pytest.mark.skipif(
     any(importlib.util.find_spec(m) is None for m in ("qrcode", "reportlab", "pypdf", "PIL")),
@@ -52,9 +57,28 @@ SHOWN = {
     "a turn that is no number": LETTER,
     "a unit of zero": LETTER,
 }
+#: Page drawings that leave something open, the same as in the Node SDK's tests.
+LEFT_OPEN = json.loads(Path(__file__).with_name("pages-left-open.json").read_text(encoding="utf-8"))
 ANCHORS = ("top-left", "top-right", "bottom-left", "bottom-right")
 CAPTION = "verify.keyhalve.com"
 CAPTION_WIDTH = 8.78  # Helvetica's, per point of size
+
+
+def _file(objects) -> bytes:
+    """A PDF of these objects; the first is its catalog."""
+    out, places = b"%PDF-1.7\n", []
+    for number, body in enumerate(objects, 1):
+        places.append(len(out))
+        out += b"%d 0 obj\n%b\nendobj\n" % (number, body if isinstance(body, bytes) else body.encode())
+    table = "".join(f"{place:010d} 00000 n \n" for place in places)
+    return out + (
+        f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n{table}"
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{len(out)}\n%%EOF\n"
+    ).encode()
+
+
+def _stream(steps: bytes) -> bytes:
+    return b"<< /Length %d >>\nstream\n%b\nendstream" % (len(steps), steps)
 
 
 def _pdf(*rows) -> bytes:
@@ -68,17 +92,29 @@ def _pdf(*rows) -> bytes:
         objects += [
             f"<< /Type /Pages /Parent 2 0 R /Kids [{branch + 1} 0 R] /Count 1 {row.get('file', '')} >>",
             f"<< /Type /Page /Parent {branch} 0 R /Contents {branch + 2} 0 R {row['page']} >>",
-            "<< /Length 22 >>\nstream\n0.5 g 10 10 20 20 re f\nendstream",
+            _stream(b"0.5 g 10 10 20 20 re f"),
         ]
-    out, places = b"%PDF-1.7\n", []
-    for number, body in enumerate(objects, 1):
-        places.append(len(out))
-        out += f"{number} 0 obj\n{body}\nendobj\n".encode()
-    table = "".join(f"{place:010d} 00000 n \n" for place in places)
-    return out + (
-        f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n{table}"
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{len(out)}\n%%EOF\n"
-    ).encode()
+    return _file(objects)
+
+
+def _drawn(pieces, *contents) -> bytes:
+    """A file of Letter pages that share their font and these pieces of drawing: a page
+    for each of ``contents``, or one page with all the pieces. Object 5 is the first
+    piece, the one after the last a list of them all."""
+    first = 5
+    whole = "[" + " ".join(f"{first + i} 0 R" for i in range(len(pieces))) + "]"
+    contents = contents or (whole,)
+    pages = first + len(pieces) + 1
+    return _file([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [" + " ".join(f"{pages + i} 0 R" for i in range(len(contents)))
+        + f"] /Count {len(contents)} /MediaBox [0 0 612 792] /Resources 3 0 R >>",
+        "<< /Font << /F1 4 0 R >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        *map(_stream, pieces),
+        whole,
+        *(f"<< /Type /Page /Parent 2 0 R /Contents {c} >>" for c in contents),
+    ])
 
 
 def _stamp(pdf: bytes, placement: QrPlacement) -> bytes:
@@ -92,12 +128,29 @@ def _times(m, n):
     return (a * p + b * r, a * q + b * s, c * p + d * r, c * q + d * s, e * p + f * r + t, e * q + f * s + u)
 
 
-def _look(pdf: bytes, index: int, shown) -> dict:
-    """What a viewer shows on the page: for the stamp's clip, the QR and the line
-    under it, three corners each (bottom left, bottom right, top left), counted
-    in points from the LEFT and from the TOP of the page as shown."""
+def _look(pdf: bytes, index: int, shown=LETTER) -> dict:
+    """What a viewer shows on the page: see _read."""
     from pypdf import PdfReader
 
+    return _read(PdfReader(io.BytesIO(pdf)).pages[index].get_contents().operations, shown)
+
+
+def _operations(steps: bytes):
+    from pypdf.generic import ContentStream, DecodedStreamObject
+
+    stream = DecodedStreamObject()
+    stream.set_data(steps)
+    return ContentStream(stream, None).operations
+
+
+#: Two steps written without a space between them, as viewers read them.
+GLUED = {b"fq": [b"f", b"q"], b"gq": [b"g", b"q"]}
+
+
+def _read(operations, shown=LETTER) -> dict:
+    """For the stamp's clip, the QR and the line under it, three corners each (bottom
+    left, bottom right, top left), counted in points from the LEFT and from the TOP of
+    the page as shown. And what the page draws itself, with what clips it."""
     left, bottom, right, top, turn, unit = shown
 
     def spot(m, x, y):
@@ -113,24 +166,27 @@ def _look(pdf: bytes, index: int, shown) -> dict:
     def corners(m, x=0.0, y=0.0, w=1.0, h=1.0):
         return [spot(m, x, y), spot(m, x + w, y), spot(m, x, y + h)]
 
-    here, kept, box, text, size = (1, 0, 0, 1, 0, 0), [], None, None, None
-    seen = {"operators": []}
-    for operands, operator in PdfReader(io.BytesIO(pdf)).pages[index].get_contents().operations:
+    here, clips, kept, box, text, size = (1, 0, 0, 1, 0, 0), [], [], None, None, None
+    seen = {"operators": [], "own": []}
+    steps = [(operands, step) for operands, operator in operations for step in GLUED.get(operator, [operator])]
+    for operands, operator in steps:
         seen["operators"].append(operator.decode())
         if operator == b"q":
-            kept.append(here)
+            kept.append((here, clips))
         elif operator == b"Q":
-            here = kept.pop()
+            here, clips = kept.pop() if kept else (here, clips)  # nothing kept: passed over
         elif operator == b"cm":
             here = _times(operands, here)
         elif operator == b"re":
             box = [float(v) for v in operands]
         elif operator == b"W":
-            assert "clip" not in seen
-            seen["clip"] = corners(here, *box)
+            clips = [*clips, corners(here, *box)]
+        elif operator == b"f":
+            seen["own"].append((corners(here, *box), clips))
         elif operator == b"Do":
             assert "qr" not in seen
             seen["qr"] = corners(here)
+            [seen["clip"]] = clips
         elif operator == b"Tf":
             size = float(operands[1])
         elif operator == b"Tm":
@@ -138,6 +194,9 @@ def _look(pdf: bytes, index: int, shown) -> dict:
         elif operator == b"Tj" and operands[0] == CAPTION:
             assert "line" not in seen
             seen["line"] = corners(text, 0, 0, size, size)
+            [seen["line's clip"]] = clips
+        elif operator == b"Tj":
+            seen["own"].append((operands[0], corners(here), clips))
     return seen
 
 
@@ -147,6 +206,7 @@ def _expect(seen: dict, page, left: float, top: float, side: float) -> None:
     near = lambda *spots: [pytest.approx(s, abs=0.001) for s in spots]  # noqa: E731
     assert seen["qr"] == near((left, top + side), (left + side, top + side), (left, top))
     assert seen["clip"] == near((0, height), (width, height), (0, 0)), "nothing of the stamp is cut away"
+    assert seen["line's clip"] == seen["clip"]
     size = max(6.0, round(side * 0.08, 1))
     x = min(max(left + (side - CAPTION_WIDTH * size) / 2, 2), width - 2 - CAPTION_WIDTH * size)
     under = top + side + 2 + size
@@ -218,3 +278,87 @@ def test_a_place_off_the_part_that_is_shown_is_refused(name):
     for x, y in ((width - 71.99, 0), (0, height - 71.99), (-0.01, 0), (0, -0.01)):
         with pytest.raises(ValidPayError, match="off the page"):
             _stamp(_pdf(row), QrPlacement(x=x, y=y, width=72))
+
+
+@pytest.mark.parametrize("unit", [10**306, 10**400], ids=["the page would be", "it is itself"])
+def test_a_unit_past_all_size_counts_as_none(unit):
+    """(pypdf 6 does not read a number that long; older ones do.)"""
+    page = {"/MediaBox": [0, 0, 612, 792], "/UserUnit": unit}
+    assert page_as_seen(page) == PageAsSeen(612, 792, (1, 0, 0, 1, 0, 0))
+
+
+@pytest.mark.parametrize("row", LEFT_OPEN["pages"], ids=lambda row: row["name"])
+def test_a_page_whose_own_drawing_leaves_something_open(row):
+    pieces = [piece.encode("latin-1") for piece in row["pieces"]]
+    before = _read(_operations(b"".join(pieces)))["own"]
+    assert before, "the page draws something"
+    for anchor in ANCHORS:
+        seen = _look(_stamp(_drawn(pieces), QrPlacement(anchor=anchor, x=36, y=36, width=72)), 0)
+        _expect(seen, (612, 792), *_corner(anchor, (612, 792), 36, 72), 72)
+        assert seen["own"] == before, "the page draws what it drew"
+
+
+@pytest.mark.parametrize("row", LEFT_OPEN["words"], ids=lambda row: row["name"])
+def test_what_a_drawing_leaves_open(row):
+    assert left_open(row["drawing"].encode("latin-1")) == (row["open"], row["stray"], row["comment"])
+
+
+def test_many_numbers_are_numbers():
+    """More of them in a row than the pattern passes over at once."""
+    assert left_open(b"[" + b"1 -2.5 " * 500 + b"] 0 d Q q") == (1, [3507], False)
+
+
+def test_a_page_without_a_drawing():
+    out = _stamp(_drawn([b""], "null"), QrPlacement(anchor="top-left", x=36, y=36, width=72))
+    _expect(_look(out, 0), (612, 792), 36, 36, 72)
+
+
+NO_END = b"q BI /W 9 /H 1 /BPC 8 /CS /G ID \x01\x02"
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [[b"q 1 0 0 1 50 50 cm 0 0 100 100 re f Q % a Q\n", b"BT /F1 12 Tf (q % ) Tj ET"], [NO_END]],
+    ids=["an ordinary page", "one that cannot be read: a picture without an end"],
+)
+def test_a_page_is_stamped_as_before_byte_for_byte(pieces, monkeypatch):
+    with pytest.raises(ValueError):
+        left_open(NO_END)
+    file = _drawn(pieces)
+    place = QrPlacement(anchor="bottom-right", x=36, y=36, width=72)
+    out = _stamp(file, place)
+    monkeypatch.setattr("validpay.pdf.close_what_is_left_open", lambda page, others: None)
+    assert out == _stamp(file, place)
+
+
+def test_a_comment_that_runs_on_into_the_next_piece():
+    """Nothing is left open; but pypdf would end the comment, and the page would show
+    a box that no viewer showed."""
+    pieces = [b"0 0 10 10 re f % a", b"0 0 30 30 re f\n0 0 5 5 re f"]
+    before = _read(_operations(b"".join(pieces)))["own"]
+    assert len(before) == 2
+    seen = _look(_stamp(_drawn(pieces), QrPlacement(anchor="top-left", x=36, y=36, width=72)), 0)
+    _expect(seen, (612, 792), 36, 36, 72)
+    assert seen["own"] == before
+
+
+CONTENTS = {"one piece": "5 0 R", "the list": "7 0 R", "a list of its own": "[5 0 R 6 0 R]", "a list of one": "[5 0 R]"}
+
+
+@pytest.mark.parametrize("first", CONTENTS)
+@pytest.mark.parametrize("second", CONTENTS)
+def test_pages_that_share_their_drawing(first, second):
+    """The QR is on the page asked for, and on no other; and the other keeps what it
+    shows. (They share their /Resources too: only then does the other page know the
+    QR's picture.)"""
+    file = _drawn([b"0.5 g 100 100 50 50 re f", b"0 g 200 300 20 20 re f"], CONTENTS[first], CONTENTS[second])
+    before = [_look(file, i)["own"] for i in range(2)]
+    out = file
+    for i, anchor in enumerate(("top-left", "bottom-right")):
+        place = QrPlacement(page=i + 1, anchor=anchor, x=36, y=36, width=72)
+        alone = _stamp(file, place)
+        assert "qr" not in _look(alone, 1 - i) and "line" not in _look(alone, 1 - i)
+        out = _stamp(out, place)
+        for pdf in (alone, out):
+            _expect(_look(pdf, i), (612, 792), *_corner(anchor, (612, 792), 36, 72), 72)
+            assert [_look(pdf, k)["own"] for k in range(2)] == before
