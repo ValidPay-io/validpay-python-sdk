@@ -80,9 +80,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   viewer shows it (`/CropBox`, `/Rotate`, `/UserUnit`), upright. Until now the
   place was taken from the whole sheet: on such a page the QR could land outside
   the visible part, sideways or in another corner.
-- **PDF pages that leave a graphics state open** (or restore one too many).
-  `embed_qr()` closes it before it draws. Until now the QR could land elsewhere on
-  such a page, in another size, or be clipped away.
 - **PDF pages that share their content.** The QR for one of them no longer comes
   out on the others too, and the others keep what they show.
 - A QR flush with the page's edge is no longer refused for a rounding error.

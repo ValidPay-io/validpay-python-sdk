@@ -5,8 +5,8 @@ The pages are those of pages-as-seen.json, the same file as in the Node SDK. Wha
 is drawn is read back from the finished file and looked at the way a viewer shows
 it, by the numbers written down in SHOWN.
 
-And pages whose own drawing leaves something open, or that share their drawing
-(validpay/_left_open.py): the QR lands where it lands on any other page.
+And pages that share their drawing (validpay/_own_drawing.py): the QR is on the page
+asked for, and on no other.
 """
 
 import importlib.util
@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from validpay import QrPlacement, ValidPayError, embed_qr
-from validpay._left_open import left_open
 from validpay._page_as_seen import PageAsSeen, page_as_seen
 
 pytestmark = pytest.mark.skipif(
@@ -62,8 +61,6 @@ SHOWN = {
     "a sheet of three numbers": LETTER,
     "boxes whose numbers stand elsewhere in the file": (90, 500, 522, 698, 0, 1),
 }
-#: Page drawings that leave something open, the same as in the Node SDK's tests.
-LEFT_OPEN = json.loads(Path(__file__).with_name("pages-left-open.json").read_text(encoding="utf-8"))
 ANCHORS = ("top-left", "top-right", "bottom-left", "bottom-right")
 CAPTION = "verify.keyhalve.com"
 CAPTION_WIDTH = 8.78  # Helvetica's, per point of size
@@ -157,10 +154,6 @@ def _operations(steps: bytes):
     return ContentStream(stream, None).operations
 
 
-#: Two steps written without a space between them, as viewers read them.
-GLUED = {b"fq": [b"f", b"q"], b"gq": [b"g", b"q"]}
-
-
 def _read(operations, shown=LETTER) -> dict:
     """For the stamp's clip, the QR and the line under it, three corners each (bottom
     left, bottom right, top left), counted in points from the LEFT and from the TOP of
@@ -182,13 +175,12 @@ def _read(operations, shown=LETTER) -> dict:
 
     here, clips, kept, box, text, size = (1, 0, 0, 1, 0, 0), [], [], None, None, None
     seen = {"operators": [], "own": []}
-    steps = [(operands, step) for operands, operator in operations for step in GLUED.get(operator, [operator])]
-    for operands, operator in steps:
+    for operands, operator in operations:
         seen["operators"].append(operator.decode())
         if operator == b"q":
             kept.append((here, clips))
         elif operator == b"Q":
-            here, clips = kept.pop() if kept else (here, clips)  # nothing kept: passed over
+            here, clips = kept.pop()
         elif operator == b"cm":
             here = _times(operands, here)
         elif operator == b"re":
@@ -315,59 +307,17 @@ def test_a_unit_past_all_size_counts_as_none(unit):
     assert page_as_seen(page) == PageAsSeen(612, 792, (1, 0, 0, 1, 0, 0))
 
 
-@pytest.mark.parametrize("row", LEFT_OPEN["pages"], ids=lambda row: row["name"])
-def test_a_page_whose_own_drawing_leaves_something_open(row):
-    pieces = [piece.encode("latin-1") for piece in row["pieces"]]
-    before = _read(_operations(b"".join(pieces)))["own"]
-    assert before, "the page draws something"
-    for anchor in ANCHORS:
-        seen = _look(_stamp(_drawn(pieces), QrPlacement(anchor=anchor, x=36, y=36, width=72)), 0)
-        _expect(seen, (612, 792), *_corner(anchor, (612, 792), 36, 72), 72)
-        assert seen["own"] == before, "the page draws what it drew"
-
-
-@pytest.mark.parametrize("row", LEFT_OPEN["words"], ids=lambda row: row["name"])
-def test_what_a_drawing_leaves_open(row):
-    assert left_open(row["drawing"].encode("latin-1")) == (row["open"], row["stray"], row["comment"])
-
-
-def test_many_numbers_are_numbers():
-    """More of them in a row than the pattern passes over at once."""
-    assert left_open(b"[" + b"1 -2.5 " * 500 + b"] 0 d Q q") == (1, [3507], False)
-
-
 def test_a_page_without_a_drawing():
     out = _stamp(_drawn([b""], "null"), QrPlacement(anchor="top-left", x=36, y=36, width=72))
     _expect(_look(out, 0), (612, 792), 36, 36, 72)
 
 
-NO_END = b"q BI /W 9 /H 1 /BPC 8 /CS /G ID \x01\x02"
-
-
-@pytest.mark.parametrize(
-    "pieces",
-    [[b"q 1 0 0 1 50 50 cm 0 0 100 100 re f Q % a Q\n", b"BT /F1 12 Tf (q % ) Tj ET"], [NO_END]],
-    ids=["an ordinary page", "one that cannot be read: a picture without an end"],
-)
-def test_a_page_is_stamped_as_before_byte_for_byte(pieces, monkeypatch):
-    with pytest.raises(ValueError):
-        left_open(NO_END)
-    file = _drawn(pieces)
+def test_a_page_that_shares_nothing_is_stamped_as_before_byte_for_byte(monkeypatch):
+    file = _drawn([b"q 1 0 0 1 50 50 cm 0 0 100 100 re f Q % a Q\n", b"BT /F1 12 Tf (q % ) Tj ET"])
     place = QrPlacement(anchor="bottom-right", x=36, y=36, width=72)
     out = _stamp(file, place)
-    monkeypatch.setattr("validpay.pdf.close_what_is_left_open", lambda page, others: None)
+    monkeypatch.setattr("validpay.pdf.give_its_own_drawing", lambda page, others: None)
     assert out == _stamp(file, place)
-
-
-def test_a_comment_that_runs_on_into_the_next_piece():
-    """Nothing is left open; but pypdf would end the comment, and the page would show
-    a box that no viewer showed."""
-    pieces = [b"0 0 10 10 re f % a", b"0 0 30 30 re f\n0 0 5 5 re f"]
-    before = _read(_operations(b"".join(pieces)))["own"]
-    assert len(before) == 2
-    seen = _look(_stamp(_drawn(pieces), QrPlacement(anchor="top-left", x=36, y=36, width=72)), 0)
-    _expect(seen, (612, 792), 36, 36, 72)
-    assert seen["own"] == before
 
 
 CONTENTS = {"one piece": "5 0 R", "the list": "7 0 R", "a list of its own": "[5 0 R 6 0 R]", "a list of one": "[5 0 R]"}
@@ -390,3 +340,13 @@ def test_pages_that_share_their_drawing(first, second):
         for pdf in (alone, out):
             _expect(_look(pdf, i), (612, 792), *_corner(anchor, (612, 792), 36, 72), 72)
             assert [_look(pdf, k)["own"] for k in range(2)] == before
+
+
+def test_a_shared_drawing_is_read_as_viewers_read_it():
+    """They put nothing between its pieces: the comment takes in the box behind it."""
+    pieces = [b"0 0 10 10 re f % a", b"0 0 30 30 re f\n0 0 5 5 re f"]
+    before = _read(_operations(b"".join(pieces)))["own"]
+    assert len(before) == 2
+    seen = _look(_stamp(_drawn(pieces, "7 0 R", "7 0 R"), QrPlacement(anchor="top-left", x=36, y=36, width=72)), 0)
+    _expect(seen, (612, 792), 36, 36, 72)
+    assert seen["own"] == before
