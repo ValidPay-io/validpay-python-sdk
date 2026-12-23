@@ -1,0 +1,100 @@
+"""A page is made to close what its own drawing leaves open, before a stamp is merged into
+it (_left_open.py says why), by the same rule as on ValidPay's website, in its API and in
+the Node SDK.
+"""
+
+from __future__ import annotations
+
+import base64
+import zlib
+from typing import Any, List, Tuple
+
+from ._left_open import left_open
+
+#: A page's drawing is read up to this size, unpacked: one that passes it is stamped as it
+#: is. (A page of text has some 0.05 MB of drawing.)
+_MOST_BYTES = 16 * 1024 * 1024
+#: Each piece counts as this much at least: a list can name one small piece many thousand times.
+_LEAST_A_PIECE = 1024
+_ASCII85, _HEX, _FLATE = "/ASCII85Decode", "/ASCIIHexDecode", "/FlateDecode"
+_SPACES = b" \t\n\r\x00\x0c"
+
+
+def _letters_read(packing: str, letters: bytes) -> bytes:
+    """What was written down as letters; they end at a mark of their own."""
+    if packing == _ASCII85:
+        return base64.a85decode(letters.split(b"~")[0], ignorechars=_SPACES)
+    digits = letters.split(b">")[0].translate(None, _SPACES)
+    return bytes.fromhex((digits + b"0" * (len(digits) % 2)).decode("ascii"))
+
+
+def _unpacked(piece: Any, left: int) -> Tuple[bytes, bool]:
+    """One piece of a page's drawing, and whether it is known to have come out as it went in:
+    a check sum says so, and letters have none of their own. Raises where it is packed in
+    another way or with parameters (F and DP are their short names), damaged, or larger
+    than ``left``."""
+    from pypdf.generic import NullObject, StreamObject
+
+    if not isinstance(piece, StreamObject) or any(key in piece for key in ("/DecodeParms", "/DP", "/F")):
+        raise ValueError("packed in a way that is not read here")
+    said = piece["/Filter"] if "/Filter" in piece else NullObject()
+    names = said if isinstance(said, list) else [] if isinstance(said, NullObject) else [said]
+    packings = [str(name.get_object()) for name in names]
+    steps = bytes(piece._data)
+    if len(steps) > left:
+        raise ValueError("a drawing too large to be read here")
+    in_letters = packings[:1] in ([_ASCII85], [_HEX])
+    if in_letters:
+        steps = _letters_read(packings.pop(0), steps)
+    if packings == [_FLATE]:
+        flate = zlib.decompressobj()
+        steps = flate.decompress(steps, left + 1)
+        if not flate.eof:
+            raise ValueError("a drawing too large to be read here, or cut off")
+    elif packings:
+        raise ValueError("packed in a way that is not read here")
+    if len(steps) > left:
+        raise ValueError("a drawing too large to be read here")
+    return steps, not in_letters
+
+
+def close_what_is_left_open(page: Any) -> None:
+    """Make ``page`` (of a ``pypdf.PdfWriter``) close what it opens, and nothing more. What
+    it lacks is put behind its own steps; a ``Q`` with nothing to close becomes a space.
+    A page that lacks nothing, or cannot be read here, stays as it is."""
+    from pypdf.generic import DecodedStreamObject, NameObject
+
+    pieces: List[bytes] = []
+    exact: List[bool] = []
+    try:
+        found = page["/Contents"]
+        left = _MOST_BYTES
+        for ref in found if isinstance(found, list) else [found]:
+            piece = ref.get_object()
+            steps, is_exact = _unpacked(piece, left)
+            left -= max(len(steps), len(piece._data), _LEAST_A_PIECE)
+            if left < 0:
+                return
+            pieces.append(steps)
+            exact.append(is_exact)
+        stray, closings = left_open(pieces)
+    except Exception:  # No drawing, or it cannot be read here.
+        return
+    # What is taken out must be known to stand there. Where a piece did not come out
+    # exactly, nothing is taken out of the page.
+    if any(places and not known for places, known in zip(stray, exact)):
+        stray = []
+    # Viewers put no line end between two pieces, pypdf does: a comment that runs on into
+    # the next piece would end there.
+    runs_on = any(b"%" in piece[max(piece.rfind(b"\r"), piece.rfind(b"\n")) + 1 :] for piece in pieces[:-1])
+    if not (closings or any(stray) or runs_on):
+        return
+    drawn = bytearray()
+    for n, piece in enumerate(pieces):
+        start = len(drawn)
+        drawn += piece + b" "
+        for at in stray[n] if stray else ():
+            drawn[start + at] = ord(" ")
+    own = DecodedStreamObject()
+    own.set_data(bytes(drawn + closings))
+    page[NameObject("/Contents")] = own

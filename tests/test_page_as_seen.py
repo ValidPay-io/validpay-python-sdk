@@ -6,18 +6,22 @@ is drawn is read back from the finished file and looked at the way a viewer show
 it, by the numbers written down in SHOWN.
 
 And pages that share their drawing (validpay/_own_drawing.py): the QR is on the page
-asked for, and on no other.
+asked for, and on no other. And pages whose own drawing leaves something open
+(validpay/_close_page.py): the QR lands where it lands on any other page.
 """
 
+import base64
 import importlib.util
 import io
 import json
 import re
+import zlib
 from pathlib import Path
 
 import pytest
 
 from validpay import QrPlacement, ValidPayError, embed_qr
+from validpay._left_open import left_open
 from validpay._page_as_seen import PageAsSeen, page_as_seen
 
 pytestmark = pytest.mark.skipif(
@@ -61,6 +65,8 @@ SHOWN = {
     "a sheet of three numbers": LETTER,
     "boxes whose numbers stand elsewhere in the file": (90, 500, 522, 698, 0, 1),
 }
+#: Page drawings that leave something open, the same file as in the Node SDK.
+LEFT_OPEN = json.loads(Path(__file__).with_name("pages-left-open.json").read_text(encoding="utf-8"))
 ANCHORS = ("top-left", "top-right", "bottom-left", "bottom-right")
 CAPTION = "verify.keyhalve.com"
 CAPTION_WIDTH = 8.78  # Helvetica's, per point of size
@@ -79,8 +85,8 @@ def _file(objects) -> bytes:
     ).encode()
 
 
-def _stream(steps: bytes) -> bytes:
-    return b"<< /Length %d >>\nstream\n%b\nendstream" % (len(steps), steps)
+def _stream(steps: bytes, said: str = "") -> bytes:
+    return b"<< /Length %d %b >>\nstream\n%b\nendstream" % (len(steps), said.encode(), steps)
 
 
 def _pdf(*rows) -> bytes:
@@ -110,7 +116,8 @@ def _pdf(*rows) -> bytes:
 def _drawn(pieces, *contents) -> bytes:
     """A file of Letter pages that share their font and these pieces of drawing: a page
     for each of ``contents``, or one page with all the pieces. Object 5 is the first
-    piece, the one after the last a list of them all."""
+    piece, the one after the last a list of them all. A piece can come with what it says
+    of its packing."""
     first = 5
     whole = "[" + " ".join(f"{first + i} 0 R" for i in range(len(pieces))) + "]"
     contents = contents or (whole,)
@@ -121,7 +128,7 @@ def _drawn(pieces, *contents) -> bytes:
         + f"] /Count {len(contents)} /MediaBox [0 0 612 792] /Resources 3 0 R >>",
         "<< /Font << /F1 4 0 R >> >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        *map(_stream, pieces),
+        *(_stream(*piece) if isinstance(piece, tuple) else _stream(piece) for piece in pieces),
         whole,
         *(f"<< /Type /Page /Parent 2 0 R /Contents {c} >>" for c in contents),
     ])
@@ -153,6 +160,10 @@ def _operations(steps: bytes):
     return ContentStream(stream, None).operations
 
 
+#: Two steps written without a space between them, as viewers read them.
+GLUED = {b"fq": [b"f", b"q"], b"gq": [b"g", b"q"]}
+
+
 def _read(operations, shown=LETTER) -> dict:
     """For the stamp's clip, the QR and the line under it, three corners each (bottom
     left, bottom right, top left), counted in points from the LEFT and from the TOP of
@@ -174,12 +185,13 @@ def _read(operations, shown=LETTER) -> dict:
 
     here, clips, kept, box, text, size = (1, 0, 0, 1, 0, 0), [], [], None, None, None
     seen = {"operators": [], "own": []}
-    for operands, operator in operations:
+    steps = [(operands, step) for operands, operator in operations for step in GLUED.get(operator, [operator])]
+    for operands, operator in steps:
         seen["operators"].append(operator.decode())
         if operator == b"q":
             kept.append((here, clips))
         elif operator == b"Q":
-            here, clips = kept.pop()
+            here, clips = kept.pop() if kept else (here, clips)  # Nothing kept: passed over.
         elif operator == b"cm":
             here = _times(operands, here)
         elif operator == b"re":
@@ -333,12 +345,183 @@ def test_a_page_without_a_drawing():
     _expect(_look(out, 0), (612, 792), 36, 36, 72)
 
 
-def test_a_page_that_shares_nothing_is_stamped_as_before_byte_for_byte(monkeypatch):
+def test_a_page_that_lacks_and_shares_nothing_is_stamped_as_before_byte_for_byte(monkeypatch):
     file = _drawn([b"q 1 0 0 1 50 50 cm 0 0 100 100 re f Q % a Q\n", b"BT /F1 12 Tf (q % ) Tj ET"])
     place = QrPlacement(anchor="bottom-right", x=36, y=36, width=72)
     out = _stamp(file, place)
+    monkeypatch.setattr("validpay.pdf.close_what_is_left_open", lambda page: None)
     monkeypatch.setattr("validpay.pdf.give_its_own_drawing", lambda page, others: None)
     assert out == _stamp(file, place)
+
+
+PLACE = QrPlacement(anchor="bottom-right", x=36, y=36, width=72)
+
+
+def _steps(pdf: bytes, index: int = 0) -> bytes:
+    from pypdf import PdfReader
+
+    return PdfReader(io.BytesIO(pdf)).pages[index].get_contents().get_data()
+
+
+def _expect_behind(pdf: bytes, own: list, anchor: str = "bottom-right", index: int = 0) -> None:
+    """The page draws what it drew, and the QR stands at its place."""
+    seen = _look(pdf, index)
+    _expect(seen, (612, 792), *_corner(anchor, (612, 792), 36, 72), 72)
+    assert seen["own"] == own, "the page draws what it drew"
+
+
+@pytest.mark.parametrize("row", LEFT_OPEN["pages"], ids=lambda row: row["name"])
+def test_a_page_whose_own_drawing_leaves_something_open(row):
+    from pypdf.errors import PyPdfError
+
+    pieces = [piece.encode("latin-1") for piece in row["pieces"]]
+    drawing = b"".join(pieces)
+    try:
+        before = _read(_operations(drawing))["own"]
+    except PyPdfError:  # Its last text or list never ends, and draws nothing.
+        before = _read(_operations(drawing[: drawing.rindex(b"BT")]))["own"]
+    assert before, "the page draws something"
+    for anchor in ANCHORS:
+        _expect_behind(_stamp(_drawn(pieces), QrPlacement(anchor=anchor, x=36, y=36, width=72)), before, anchor)
+
+
+@pytest.mark.parametrize("row", LEFT_OPEN["untouched"], ids=lambda row: row["name"])
+def test_its_own_steps_are_not_touched_on_a_guess(row):
+    [piece] = [piece.encode("latin-1") for piece in row["pieces"]]
+    assert _steps(_stamp(_drawn([piece]), PLACE)).startswith(b"q\n" + piece)
+
+
+@pytest.mark.parametrize("row", LEFT_OPEN["words"], ids=lambda row: row["name"])
+def test_what_a_drawing_leaves_open(row):
+    left = left_open([piece.encode("latin-1") for piece in row["pieces"]])
+    assert left == (row["stray"], row["closings"].encode())
+
+
+def test_many_numbers_are_numbers():
+    """More of them in a row than the pattern passes over at once."""
+    assert left_open([b"[" + b"1 -2.5 " * 500 + b"] 0 d Q q"]) == ([[3507]], b"\nQ\n")
+    assert left_open([b"1 " * 500 + b"Q "]) == ([[]], b"")
+
+
+@pytest.mark.parametrize(
+    "drawing",
+    [b"BI /W 9 /H 1 /BPC 8 /CS /G ID \x01\x02", b"[" * 5_000, b"(" * 1_001, b"q " * 1_001, b"q " * 1_000 + b"(a"],
+    ids=["a picture without an end", "lists in lists", "texts in a text", "saves", "saves and a text"],
+)
+def test_what_is_not_read(drawing, monkeypatch):
+    with pytest.raises(ValueError):
+        left_open([drawing])
+    file = _drawn([b"0 0 10 10 re f " + drawing])
+    out = _stamp(file, PLACE)
+    monkeypatch.setattr("validpay.pdf.close_what_is_left_open", lambda page: None)
+    assert out == _stamp(file, PLACE)
+
+
+def test_as_much_left_open_as_is_closed():
+    assert left_open([b"q " * 1_000]).closings == b"\n" + b"Q\n" * 1_000
+    assert left_open([b"(" * 1_000]).closings == b"\n" + b")" * 1_000 + b"\n"
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_piece_that_two_pages_share(packed):
+    """One page has nothing to restore where the other has."""
+    pieces = [b"1 0 0 1 50 50 cm\n", b"q 1 0 0 1 50 50 cm\n", b"1 w Q 0 0 10 10 re f\n"]
+    if packed:
+        pieces = [(zlib.compress(piece), "/Filter /FlateDecode") for piece in pieces]
+    file = _drawn(pieces, "[5 0 R 7 0 R]", "[6 0 R 7 0 R]")
+    before = [_look(file, i)["own"] for i in range(2)]
+    assert before[0] != before[1]
+    out = file
+    for i in range(2):
+        out = _stamp(out, QrPlacement(page=i + 1, anchor="bottom-right", x=36, y=36, width=72))
+    for i in range(2):
+        _expect_behind(out, before[i], index=i)
+
+
+STRAY = b"1 0 0 1 50 50 cm Q 0 0 10 10 re f"
+OPEN = b"q 1 0 0 1 50 50 cm 0 0 10 10 re f"
+A85, HEX, FLATE = "/ASCII85Decode", "/ASCIIHexDecode", "/FlateDecode"
+
+
+@pytest.mark.parametrize(
+    "steps, said",
+    [
+        (STRAY, ""),
+        (STRAY, "/Filter null"),
+        (zlib.compress(STRAY), f"/Filter {FLATE}"),
+        (zlib.compress(STRAY), f"/Filter [{FLATE}]"),
+        (zlib.compress(STRAY) + b"\r\n", f"/Filter {FLATE}"),
+        # A save never closed: only a closing goes behind these.
+        (base64.a85encode(zlib.compress(OPEN), wrapcol=60) + b"~>", f"/Filter [{A85} {FLATE}]"),
+        (base64.a85encode(OPEN) + b"~>", f"/Filter {A85}"),
+        (OPEN.hex(" ").encode() + b">", f"/Filter {HEX}"),
+    ],
+    ids=["not at all", "with a null", "as nearly every program does", "written as a list", "a line end counted in",
+         "the same, in letters", "in letters only", "in the digits 0 to F"],
+)
+def test_a_drawing_is_read_however_programs_usually_pack_it(steps, said):
+    before = _read(_operations(OPEN))["own"]
+    _expect_behind(_stamp(_drawn([(steps, said)]), PLACE), before)
+    # Also beside a piece that lacks nothing.
+    _expect_behind(_stamp(_drawn([b"1 w\n", (steps, said)]), PLACE), before)
+
+
+ZIPPED = zlib.compress(STRAY)
+#: Packed line by line, each line's first byte says how (a predictor).
+ROWS = zlib.compress(b"".join(b"\0" + STRAY.ljust(40)[i : i + 8] for i in range(0, 40, 8)))
+
+
+@pytest.mark.parametrize(
+    "steps, said",
+    [
+        (OPEN, "/F (other.txt)"),
+        (ZIPPED[:-1] + bytes([ZIPPED[-1] ^ 1]), f"/Filter {FLATE}"),
+        (ZIPPED[:-6], f"/Filter {FLATE}"),
+        (ROWS, f"/Filter {FLATE} /DecodeParms << /Predictor 12 /Columns 8 >>"),
+        (zlib.compress(ZIPPED), f"/Filter [{FLATE} {FLATE}]"),
+        # Read, but whether it came out as it went in is not known: a restore too many stays in it.
+        (base64.a85encode(ZIPPED) + b"~>", f"/Filter [{A85} {FLATE}]"),
+        (STRAY.hex().encode() + b">", f"/Filter {HEX}"),
+        (zlib.compress(OPEN.ljust(17 * 1024 * 1024)), f"/Filter {FLATE}"),
+        (OPEN.ljust(17 * 1024 * 1024), ""),
+        (base64.a85encode(OPEN.ljust(36)) + b"z" * (17 * 1024 * 1024 // 4) + b"~>", f"/Filter {A85}"),
+    ],
+    ids=["kept in a file of its own", "its check sum does not fit", "cut off", "with a predictor", "packed twice",
+         "in letters, with a restore too many", "in digits, with one", "17 MB in 17 KB", "17 MB", "17 MB of 4 MB of letters"],
+)
+def test_a_drawing_that_is_not_read_or_not_known_to_be_exact_is_stamped_as_it_is(steps, said, monkeypatch):
+    file = _drawn([(steps, said)])
+    out = _stamp(file, PLACE)
+    monkeypatch.setattr("validpay.pdf.close_what_is_left_open", lambda page: None)
+    assert out == _stamp(file, PLACE)
+
+
+def test_a_restore_stays_when_one_of_them_stands_in_letters():
+    """Beside a piece in letters that has none, one is taken out."""
+    hexed = lambda steps: (steps.hex().encode() + b">", f"/Filter {HEX}")  # noqa: E731
+    both = _steps(_stamp(_drawn([hexed(b"1 0 0 1 50 50 cm Q\n"), b"1 w Q 0 0 10 10 re f\n"]), PLACE))
+    assert both.count(b"cm Q\n") == 1 and b"1 w Q 0 0 10 10 re f" in both
+    one = _steps(_stamp(_drawn([hexed(b"1 0 0 1 50 50 cm\n"), b"1 w Q 0 0 10 10 re f\n"]), PLACE))
+    assert b"1 w   0 0 10 10 re f" in one
+
+
+def test_how_much_of_a_drawing_is_read(monkeypatch):
+    closed = lambda *pieces: b"\nQ\n\nQ\n" in _steps(_stamp(_drawn([OPEN + b"\n", *pieces]), PLACE))  # noqa: E731
+    assert closed()
+    assert closed(b" " * (15 * 1024 * 1024))
+    # A small piece named again and again counts each time.
+    monkeypatch.setattr("validpay._close_page._MOST_BYTES", 10 * 1024)
+    assert closed(*[b"1 w\n"] * 9)
+    assert not closed(*[b"1 w\n"] * 10)
+
+
+def test_a_comment_that_runs_on_into_the_next_piece():
+    """Nothing is left open; but pypdf would end the comment, and the page would show a
+    box that no viewer showed."""
+    pieces = [b"0 0 10 10 re f % a", b"0 0 30 30 re f\n0 0 5 5 re f"]
+    before = _read(_operations(b"".join(pieces)))["own"]
+    assert len(before) == 2
+    _expect_behind(_stamp(_drawn(pieces), PLACE), before)
 
 
 CONTENTS = {"one piece": "5 0 R", "the list": "7 0 R", "a list of its own": "[5 0 R 6 0 R]", "a list of one": "[5 0 R]"}

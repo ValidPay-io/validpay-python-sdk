@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
+from ._close_page import close_what_is_left_open
 from ._own_drawing import give_its_own_drawing
 from ._page_as_seen import page_as_seen
 from ._qr_caption import QR_CAPTION, place_qr_caption, qr_caption_size
@@ -321,6 +322,7 @@ def embed_qr(
     # then stamp the writer's own page.
     writer = pypdf.PdfWriter(clone_from=io.BytesIO(pdf_bytes))
     page = writer.pages[idx]
+    close_what_is_left_open(page)
     # (By the writer's own count: a file's /Count can be another number than its pages.)
     give_its_own_drawing(page, (other for i, other in enumerate(writer.pages) if i != idx))
     if seen.lies_as_shown:
