@@ -116,7 +116,7 @@ console's "Try it" tool):
 | `units`  | `pt` (1/72in) / `mm` / `in` | `pt` |
 | `page`   | 1-based page number | `1` |
 
-The page is the page as a viewer shows it: its crop and its turn count.
+Coordinates refer to the page as a viewer shows it, after cropping and rotation.
 
 Keep the QR at least about 72pt (1in) wide so it scans once printed:
 `embed_qr` warns below that and raises if the placement runs off the page.
