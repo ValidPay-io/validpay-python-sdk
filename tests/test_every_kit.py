@@ -1,6 +1,6 @@
 """Every kit opens every kit's documents.
 
-``documents_of_every_kit.json`` holds 36: the same twelve, sealed by this kit,
+``documents_of_every_kit.json`` holds 39: the same thirteen, sealed by this kit,
 the Node kit and the React Native kit, with document types outside ASCII and
 dates with milliseconds. Each kit's tests hold the same file.
 """
@@ -23,8 +23,8 @@ def test_it_opens(d):
     assert json.loads(decrypt(d["encrypted_payload"], d["key"], aad)) == {"n": 1}
 
 
-def test_there_are_twelve_of_each_kit():
-    assert sorted(d["sealed_by"] for d in DOCUMENTS) == ["node"] * 12 + ["python"] * 12 + ["react-native"] * 12
+def test_there_are_thirteen_of_each_kit():
+    assert sorted(d["sealed_by"] for d in DOCUMENTS) == ["node"] * 13 + ["python"] * 13 + ["react-native"] * 13
 
 
 def test_the_type_is_bound_as_its_own_letters():
@@ -58,6 +58,16 @@ class _Answer:
 
     def json(self):
         return self.body
+
+
+@pytest.mark.parametrize("document_type", ["permit \ud83d", "\ude00 permit", "\ud83d\ude00"], ids=ascii)
+def test_half_of_a_character_in_the_type_is_refused_and_nothing_is_sent(document_type):
+    # The API would keep U+FFFD in its place, and no kit could open the document.
+    kit = ValidPayClient("k", session=_Session())  # type: ignore[arg-type]  # no answer for any request
+    for seal in (lambda: kit.create_intent(document_type, {"n": 1}), lambda: kit.create_file_intent(document_type, b"%PDF-1.7")):
+        with pytest.raises(ValidPayError) as exc:
+            seal()
+        assert exc.value.code == "invalid_argument"
 
 
 def _open(bound: str, shown: dict, road: str):

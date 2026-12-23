@@ -260,7 +260,17 @@ def build_aad(
         "valid_from": _epoch_ms(valid_from),
         "valid_until": _epoch_ms(valid_until),
     }
-    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    aad = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    try:
+        aad.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        # Half of a character is no text: the API would keep another sign in its place,
+        # and no kit could open the document any more.
+        raise ValidPayError(
+            "invalid_argument",
+            "document_type holds half of a character (a lone surrogate): it must be whole text",
+        ) from exc
+    return aad
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
