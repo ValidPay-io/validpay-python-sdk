@@ -12,10 +12,12 @@ import base64
 import hashlib
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from ._timelock import parse_iso
 from .errors import ValidPayError
 
 _KEY_BYTES = 32
@@ -119,7 +121,7 @@ def compute_commitment_hash(ciphertext_b64: str) -> str:
     on the public verify endpoint without creating a confirmation oracle:
     SHA-256(plaintext) over a low-entropy structured document (a check, an
     SSN card) can be brute-forced offline to recover contents without the
-    key, which broke the "we cannot read your documents" promise (Prompt 097
+    key, which would let anyone holding the stored copy read it (Prompt 097
     C-1). The commitment still proves the server hasn't swapped the blob
     between issuance and verification — the verifier recomputes
     SHA-256(ciphertext) and compares.
@@ -207,6 +209,14 @@ def decrypt_bytes(blob: str, key: str, aad: str | None = None) -> bytes:
     aad_bytes = aad.encode("utf-8") if aad else None
     try:
         return aesgcm.decrypt(iv, ciphertext + auth_tag, aad_bytes)
+    except InvalidTag:
+        pass
+    # A document sealed on the ValidPay dashboard is stored as
+    # iv || ciphertext || tag (WebCrypto's order); the website's verifier
+    # tries both orders, and so does this kit. This kit keeps WRITING
+    # iv || tag || ciphertext, which every kit reads.
+    try:
+        return aesgcm.decrypt(iv, buf[_IV_BYTES:], aad_bytes)
     except InvalidTag as exc:
         raise ValidPayError(
             "decryption_failed",
@@ -224,6 +234,18 @@ def decrypt(blob: str, key: str, aad: str | None = None) -> str:
     return decrypt_bytes(blob, key, aad).decode("utf-8")
 
 
+def require_whole_text(name: str, text: str) -> None:
+    """Half of a character (a lone surrogate) is no text: the API would keep another
+    sign in its place."""
+    try:
+        str(text).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValidPayError(
+            "invalid_argument",
+            f"{name} holds half of a character (a lone surrogate): it must be whole text",
+        ) from exc
+
+
 def build_aad(
     document_type: str,
     valid_from: str | None = None,
@@ -231,39 +253,63 @@ def build_aad(
 ) -> str:
     """Canonical AAD for AES-GCM metadata binding (Prompt 097 M-5).
 
-    Binds ``document_type`` and the validity window so a blind/compromised
-    server cannot silently alter them (e.g. change "check" to "other"). The
+    Binds ``document_type`` and the validity window so a compromised
+    server cannot silently alter them (e.g. change "invoice" to "other"). The
     output MUST be byte-identical across every SDK and the website verifier,
     so:
 
       - keys are emitted in a fixed order (document_type, valid_from, valid_until);
-      - JSON is compact (no spaces) — matches JS ``JSON.stringify``;
+      - JSON is compact (no spaces), and a letter outside ASCII is written as
+        itself, not as ``\\uXXXX`` — matches JS ``JSON.stringify``;
       - timestamps are normalized to **epoch milliseconds** rather than raw
         ISO strings. The server reformats timestamps (``2026-08-01T00:00:00Z``
         becomes ``...:00.000Z``), so binding the raw string would break
         verification of legitimate time-locked documents. Epoch ms parse
         identically on both sides regardless of ISO formatting.
     """
+    # (With half of a character in it no kit could open the document any more.)
+    require_whole_text("document_type", document_type)
     payload = {
         "document_type": document_type,
         "valid_from": _epoch_ms(valid_from),
         "valid_until": _epoch_ms(valid_until),
     }
-    return json.dumps(payload, separators=(",", ":"))
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _epoch_ms(iso: str | None) -> int | None:
+    """Whole milliseconds, cut as JavaScript's ``Date.parse`` cuts them. (As a
+    float the product falls just under the whole number for some dates.)"""
     if not iso:
         return None
-    from datetime import datetime
+    return (parse_iso(iso).astimezone(timezone.utc) - _EPOCH) // timedelta(milliseconds=1)
 
-    # Accept the trailing 'Z' (UTC) that fromisoformat rejected before 3.11.
-    parsed = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-    return int(parsed.timestamp() * 1000)
+
+def aad_before_2_0(
+    document_type: str,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+) -> str:
+    """What this kit bound up to 1.6.0, to open what was sealed with it. It binds
+    the same three values, but writes a letter outside ASCII as ``\\uXXXX``, and
+    some dates in 2038 and 2039 one millisecond low."""
+
+    def epoch_ms(iso: str | None) -> int | None:
+        return int(parse_iso(iso).timestamp() * 1000) if iso else None
+
+    payload = {
+        "document_type": document_type,
+        "valid_from": epoch_ms(valid_from),
+        "valid_until": epoch_ms(valid_until),
+    }
+    return json.dumps(payload, separators=(",", ":"))
 
 
 def encrypt_fields(payload: dict, generate_key_fn=None) -> tuple[dict, dict]:
-    """Encrypt each field in payload separately (Selective Field Disclosure, Patent E).
+    """Encrypt each field in payload separately (per-field encryption of documents sealed before 2026-07-22).
 
     Args:
         payload: Dict of field_name → value (values will be JSON-serialized).

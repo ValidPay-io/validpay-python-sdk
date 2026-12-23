@@ -18,6 +18,17 @@ class CreateIntentResult:
 
     retrieval_id: str
     key: str
+    # The one-time anti-fake code the KeyHalve rail issues when the document
+    # is sealed. The verify URL must carry it (``?m=``) or the document does
+    # not open; it is never issued again. ``None`` only on a rail that
+    # predates anti-fake codes.
+    qr_mac: Optional[str] = None
+
+    def verify_url(self, base_url: str = "https://verify.keyhalve.com") -> str:
+        """The URL the QR encodes: ``<base>/verify/<id>?m=<qr_mac>#key=<key>``."""
+        from .pdf import build_verify_url
+
+        return build_verify_url(self.retrieval_id, self.key, base_url=base_url, qr_mac=self.qr_mac)
 
 
 @dataclass(frozen=True)
@@ -26,7 +37,8 @@ class VerifyIntentResult:
 
     Attributes:
         intent_id: The ``vp_*`` identifier echoed by the API.
-        payload: The decrypted payload, as parsed JSON (typically a dict).
+        payload: The decrypted payload, as parsed JSON (typically a dict);
+            for a file seal, the original file's bytes (see file_content_type).
         issuer: Display name of the issuer that registered the intent.
         issuer_verified: Whether the issuer's identity has been verified
             by ValidPay.
@@ -48,7 +60,7 @@ class VerifyIntentResult:
     registered_at: str
     status: str
     integrity_verified: bool
-    # Time-Locked Verification (Patent D). All None for intents with no
+    # Validity window. All None for intents with no
     # validity window. ``time_lock_status`` is "valid", "not_yet_valid", or
     # "expired" when a window exists.
     valid_from: Optional[str] = None
@@ -60,3 +72,6 @@ class VerifyIntentResult:
     # ``{"platform": str, "platform_level": "domain"|"business"}`` — else None.
     verification_level: Optional[str] = None
     delegated_by: Optional[dict] = None
+    # A file seal (create_file_intent, or a dashboard seal): ``payload`` is
+    # the original file's bytes and this is its MIME type; None otherwise.
+    file_content_type: Optional[str] = None

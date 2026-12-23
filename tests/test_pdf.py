@@ -151,3 +151,17 @@ def test_embed_qr_rejects_empty_bytes():
 
     with pytest.raises(ValidPayError):
         embed_qr(b"", "id", "k", QrPlacement(x=1, y=1, width=50))
+
+
+def test_parse_verify_url_keeps_a_plus_in_the_key():
+    """Second reader on the kits (item 5): a key in standard base64 can hold
+    '+'; it must not become a space."""
+    from validpay import generate_key
+    from validpay.pdf import parse_verify_url
+
+    key = generate_key()
+    while "+" not in key:
+        key = generate_key()
+    parsed = parse_verify_url(f"https://validpay.com/verify/vp_abc123def456?m=AbCd12-_#key={key}")
+    assert parsed.key == key
+    assert parsed.qr_mac == "AbCd12-_"
