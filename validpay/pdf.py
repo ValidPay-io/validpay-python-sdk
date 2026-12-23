@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
+from ._page_as_seen import page_as_seen
 from ._qr_caption import QR_CAPTION, place_qr_caption, qr_caption_size
 from .errors import ValidPayError
 
@@ -42,6 +43,10 @@ _ANCHORS = ("top-left", "top-right", "bottom-left", "bottom-right")
 #: Smallest QR side considered reliably scannable from a printed page at
 #: arm's length (~72pt = 1in = 2.54cm). :func:`embed_qr` warns below this.
 MIN_RECOMMENDED_QR_PT = 72.0
+
+#: For a sum's last digit: 26 mm flush with the top of an A4 page came out
+#: 1e-13 pt over it.
+_LAST_DIGIT_PT = 1e-6
 
 
 @dataclass(frozen=True)
@@ -206,6 +211,10 @@ def embed_qr(
     (above it when the QR sits too low on the page; left out when the page has
     room for neither).
 
+    The page is the page as a viewer SHOWS it: a page that is cropped
+    (/CropBox) or turned (/Rotate) is measured, and stamped, the way its reader
+    sees it.
+
     The input is not mutated. Requires the optional extras
     (``pip install "validpay[pdf]"``); raises ``missing_dependency`` if absent.
 
@@ -261,9 +270,8 @@ def embed_qr(
             f"placement.page {placement.page} is out of range "
             f"(document has {page_count} page(s))",
         )
-    target = reader.pages[idx]
-    page_w = float(target.mediabox.width)
-    page_h = float(target.mediabox.height)
+    seen = page_as_seen(reader.pages[idx])
+    page_w, page_h = seen.width, seen.height
     rect = resolve_qr_rect(placement, page_w, page_h)
 
     if rect.size < MIN_RECOMMENDED_QR_PT:
@@ -273,10 +281,10 @@ def embed_qr(
             stacklevel=2,
         )
     if (
-        rect.x < 0
-        or rect.y < 0
-        or rect.x + rect.size > page_w
-        or rect.y + rect.size > page_h
+        rect.x < -_LAST_DIGIT_PT
+        or rect.y < -_LAST_DIGIT_PT
+        or rect.x + rect.size > page_w + _LAST_DIGIT_PT
+        or rect.y + rect.size > page_h + _LAST_DIGIT_PT
     ):
         raise ValidPayError(
             "invalid_argument",
@@ -301,12 +309,16 @@ def embed_qr(
     c.save()
     overlay_buf.seek(0)
 
-    overlay = pypdf.PdfReader(overlay_buf)
+    stamp = pypdf.PdfReader(overlay_buf).pages[0]
     # pypdf 7: a page must belong to a writer before it is changed (merging
     # into a reader's page was removed). Clone the document into the writer,
     # then stamp the writer's own page.
     writer = pypdf.PdfWriter(clone_from=io.BytesIO(pdf_bytes))
-    writer.pages[idx].merge_page(overlay.pages[0])
+    page = writer.pages[idx]
+    if seen.lies_as_shown:
+        page.merge_page(stamp)
+    else:
+        page.merge_transformed_page(stamp, seen.matrix)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()

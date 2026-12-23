@@ -76,6 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A cropped or turned PDF page.** `embed_qr()` puts the QR and its line where a
+  viewer shows them, upright, on the part of the page that is shown (`/CropBox`,
+  `/Rotate`, `/UserUnit`). Until now the place was taken from the whole sheet: on
+  such a page the QR could stand outside the part that is shown, on its side or
+  in another corner.
+- A QR flush with the page's edge is no longer refused for the last digit of a
+  sum.
 - **A document whose type has a letter outside ASCII (`"Façade permit"`) opens
   with every kit and on the website.** The type is bound into the encryption,
   and from 1.1.0 to 1.6.0 this kit wrote such a letter there in a form of its
