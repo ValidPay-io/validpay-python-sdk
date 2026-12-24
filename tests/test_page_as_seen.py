@@ -303,7 +303,7 @@ def test_a_null_ends_the_search_for_an_entry(row):
     still shows the page that the QR was placed for."""
     from pypdf import PdfReader
 
-    assert len(NULLS) == 5
+    assert len(NULLS) == 6
     out = _stamp(_pdf(row), QrPlacement(anchor="bottom-right", x=36, y=36, width=72))
     for pdf in (_pdf(row), out):
         seen = page_as_seen(PdfReader(io.BytesIO(pdf)).pages[0])
