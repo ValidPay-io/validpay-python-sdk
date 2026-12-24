@@ -46,8 +46,9 @@ def _unpacked(piece: Any, left: int) -> Tuple[bytes, bool]:
     """One piece of a page's drawing, and whether it is known to have come out as it went in:
     a check sum says so, and letters have none of their own. (One that is wrong or cut short
     is passed over: viewers do not look at it.) Raises where it is packed in another way or
-    with parameters (F and DP are their short names), or damaged; and unpacks no more than
-    ``left``, what is still read of the page."""
+    with parameters (F and DP are their short names), damaged, or cut off before its check
+    sum (what viewers make of that differs); and unpacks no more than ``left``, what is
+    still read of the page."""
     from pypdf.generic import StreamObject
 
     if not isinstance(piece, StreamObject) or any(
@@ -66,8 +67,8 @@ def _unpacked(piece: Any, left: int) -> Tuple[bytes, bool]:
         # Without its first two bytes: then the check sum behind it is left to us.
         flate = zlib.decompressobj(-zlib.MAX_WBITS)
         steps = flate.decompress(steps[2:], left)
-        if not flate.eof and (flate.unconsumed_tail or len(steps) == left):
-            raise ValueError("a drawing too large to be read here")
+        if not flate.eof:
+            raise ValueError("a drawing that is cut off, or too large to be read here")
         exact = exact and flate.unused_data[:4] == zlib.adler32(steps).to_bytes(4, "big")
     elif packings:
         raise ValueError("packed in a way that is not read here")

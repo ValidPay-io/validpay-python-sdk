@@ -162,6 +162,7 @@ ROWS = zlib.compress(b"".join(b"\0" + STRAY.ljust(40)[i : i + 8] for i in range(
         # Read, but whether it came out as it went in is not known: a restore too many stays in it.
         (ZIPPED[:-1] + bytes([ZIPPED[-1] ^ 1]), f"/Filter {FLATE}"),
         (ZIPPED[:-6], f"/Filter {FLATE}"),
+        (zlib.compress(OPEN + b" BT /F1 12 Tf (" + b"a word and more " * 20 + b") Tj ET")[:-14], f"/Filter {FLATE}"),
         (base64.a85encode(ZIPPED) + b"~>", f"/Filter [{A85} {FLATE}]"),
         (STRAY.hex().encode() + b">", f"/Filter {HEX}"),
         (zlib.compress(OPEN.ljust(5 * MB)), f"/Filter {FLATE}"),
@@ -169,7 +170,7 @@ ROWS = zlib.compress(b"".join(b"\0" + STRAY.ljust(40)[i : i + 8] for i in range(
         (base64.a85encode(OPEN.ljust(36)) + b"z" * (5 * MB // 4) + b"~>", f"/Filter {A85}"),
     ],
     ids=["kept in a file of its own", "with a predictor", "the same, by its short name", "packed twice",
-         "its check sum does not fit", "cut off", "in letters, with a restore too many", "in digits, with one",
+         "its check sum does not fit", "cut off", "cut off inside a text", "in letters, with a restore too many", "in digits, with one",
          "5 MB in 5 KB", "5 MB", "5 MB of a million letters"],
 )
 def test_a_drawing_that_is_not_read_or_not_known_to_be_exact_is_stamped_as_it_is(steps, said, monkeypatch):
