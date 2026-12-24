@@ -152,6 +152,9 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
             if not ends or ends.pop() != thing:
                 understood = False
         elif is_name:
+            # Chrome ends a name at a byte 80 or FF, which it takes for a space; pdf.js reads on.
+            if not thing.isascii():
+                understood = False
             if letters is not None and thing in (b"/A85", b"/ASCII85Decode"):
                 letters = True
         elif thing not in _VALUES:

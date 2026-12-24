@@ -1,6 +1,5 @@
 """A page is made to close what its own drawing leaves open, before a stamp is merged into
-it (_left_open.py says why), by the same rule as on ValidPay's website, in its API and in
-the Node SDK.
+it (_left_open.py says why), as on ValidPay's website, in its API and in the Node SDK.
 """
 
 from __future__ import annotations
@@ -45,9 +44,10 @@ def _says(piece: Any, key: str) -> Any:
 
 def _unpacked(piece: Any, left: int) -> Tuple[bytes, bool]:
     """One piece of a page's drawing, and whether it is known to have come out as it went in:
-    a check sum says so, and letters have none of their own. Raises where it is packed in
-    another way or with parameters (F and DP are their short names), or damaged; and
-    unpacks no more than ``left``, what is still read of the page."""
+    a check sum says so, and letters have none of their own. (One that is wrong or cut short
+    is passed over: viewers do not look at it.) Raises where it is packed in another way or
+    with parameters (F and DP are their short names), or damaged; and unpacks no more than
+    ``left``, what is still read of the page."""
     from pypdf.generic import StreamObject
 
     if not isinstance(piece, StreamObject) or any(
@@ -59,17 +59,19 @@ def _unpacked(piece: Any, left: int) -> Tuple[bytes, bool]:
     steps = _as_it_lies(piece)
     if len(steps) > left:
         raise ValueError("a drawing too large to be read here")
-    in_letters = packings[:1] in ([_ASCII85], [_HEX])
-    if in_letters:
+    exact = packings[:1] not in ([_ASCII85], [_HEX])
+    if not exact:
         steps = _letters_read(packings.pop(0), steps)
     if packings == [_FLATE]:
-        flate = zlib.decompressobj()
-        steps = flate.decompress(steps, left)
-        if not flate.eof:
-            raise ValueError("a drawing too large to be read here, or cut off")
+        # Without its first two bytes: then the check sum behind it is left to us.
+        flate = zlib.decompressobj(-zlib.MAX_WBITS)
+        steps = flate.decompress(steps[2:], left)
+        if not flate.eof and (flate.unconsumed_tail or len(steps) == left):
+            raise ValueError("a drawing too large to be read here")
+        exact = exact and flate.unused_data[:4] == zlib.adler32(steps).to_bytes(4, "big")
     elif packings:
         raise ValueError("packed in a way that is not read here")
-    return steps, not in_letters
+    return steps, exact
 
 
 def close_what_is_left_open(page: Any) -> None:
@@ -94,9 +96,9 @@ def close_what_is_left_open(page: Any) -> None:
         stray, closings = left_open(pieces)
     except Exception:  # No drawing, or it cannot be read here.
         return
-    # What is taken out must be known to stand there. Where a piece did not come out
-    # exactly, nothing is taken out of the page.
-    if any(places and not known for places, known in zip(stray, exact)):
+    # A Q is taken out when it is known to have nothing to close, and that could stand in any
+    # piece in front of it: all of them must have come out exactly.
+    if not all(exact):
         stray = []
     # Viewers put no line end between two pieces, pypdf does: a comment that runs on into
     # the next piece would end there.

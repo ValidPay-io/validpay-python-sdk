@@ -129,13 +129,16 @@ A85, HEX, FLATE = "/ASCII85Decode", "/ASCIIHexDecode", "/FlateDecode"
         (zlib.compress(STRAY), f"/Filter [{FLATE}]"),
         (zlib.compress(STRAY) + b"\r\n", f"/Filter {FLATE}"),
         # A save never closed: only a closing goes behind these.
+        (zlib.compress(OPEN)[:-1], f"/Filter {FLATE}"),
+        (zlib.compress(OPEN)[:-4], f"/Filter {FLATE}"),
+        (zlib.compress(OPEN)[:-4] + b"none", f"/Filter {FLATE}"),
         (base64.a85encode(zlib.compress(OPEN), wrapcol=60) + b"~>", f"/Filter [{A85} {FLATE}]"),
         (base64.a85encode(OPEN) + b"~>", f"/Filter {A85}"),
         (OPEN.hex(" ").encode() + b">", f"/Filter {HEX}"),
         ((OPEN + b" ").hex().encode()[:-1] + b">", f"/Filter {HEX}"),
     ],
     ids=["not at all", "with a null", "as nearly every program does", "written as a list", "a line end counted in",
-         "the same, in letters", "in letters only", "in the digits 0 to F", "the last digit, a 0, left out"],
+         "its check sum is a byte short", "it has none", "it does not fit", "in letters", "in letters only", "in the digits 0 to F", "the last digit, a 0, left out"],
 )
 def test_a_drawing_is_read_however_programs_usually_pack_it(steps, said):
     before = _read(_operations(OPEN))["own"]
@@ -153,20 +156,20 @@ ROWS = zlib.compress(b"".join(b"\0" + STRAY.ljust(40)[i : i + 8] for i in range(
     "steps, said",
     [
         (OPEN, "/F (other.txt)"),
-        (ZIPPED[:-1] + bytes([ZIPPED[-1] ^ 1]), f"/Filter {FLATE}"),
-        (ZIPPED[:-6], f"/Filter {FLATE}"),
         (ROWS, f"/Filter {FLATE} /DecodeParms << /Predictor 12 /Columns 8 >>"),
         (ROWS, f"/Filter {FLATE} /DP << /Predictor 12 /Columns 8 >>"),
         (zlib.compress(ZIPPED), f"/Filter [{FLATE} {FLATE}]"),
         # Read, but whether it came out as it went in is not known: a restore too many stays in it.
+        (ZIPPED[:-1] + bytes([ZIPPED[-1] ^ 1]), f"/Filter {FLATE}"),
+        (ZIPPED[:-6], f"/Filter {FLATE}"),
         (base64.a85encode(ZIPPED) + b"~>", f"/Filter [{A85} {FLATE}]"),
         (STRAY.hex().encode() + b">", f"/Filter {HEX}"),
         (zlib.compress(OPEN.ljust(5 * MB)), f"/Filter {FLATE}"),
         (OPEN.ljust(5 * MB), ""),
         (base64.a85encode(OPEN.ljust(36)) + b"z" * (5 * MB // 4) + b"~>", f"/Filter {A85}"),
     ],
-    ids=["kept in a file of its own", "its check sum does not fit", "cut off", "with a predictor",
-         "the same, by its short name", "packed twice", "in letters, with a restore too many", "in digits, with one",
+    ids=["kept in a file of its own", "with a predictor", "the same, by its short name", "packed twice",
+         "its check sum does not fit", "cut off", "in letters, with a restore too many", "in digits, with one",
          "5 MB in 5 KB", "5 MB", "5 MB of a million letters"],
 )
 def test_a_drawing_that_is_not_read_or_not_known_to_be_exact_is_stamped_as_it_is(steps, said, monkeypatch):
@@ -176,13 +179,15 @@ def test_a_drawing_that_is_not_read_or_not_known_to_be_exact_is_stamped_as_it_is
     assert out == _stamp(file, PLACE)
 
 
-def test_a_restore_stays_when_one_of_them_stands_in_letters():
-    """Beside a piece in letters that has none, one is taken out."""
-    hexed = lambda steps: (steps.hex().encode() + b">", f"/Filter {HEX}")  # noqa: E731
-    both = _steps(_stamp(_drawn([hexed(b"1 0 0 1 50 50 cm Q\n"), b"1 w Q 0 0 10 10 re f\n"]), PLACE))
-    assert both.count(b"cm Q\n") == 1 and b"1 w Q 0 0 10 10 re f" in both
-    one = _steps(_stamp(_drawn([hexed(b"1 0 0 1 50 50 cm\n"), b"1 w Q 0 0 10 10 re f\n"]), PLACE))
-    assert b"1 w   0 0 10 10 re f" in one
+def test_a_restore_stays_beside_a_piece_in_letters():
+    """What it restores could stand there, and whether that came out exactly is not known."""
+    for move in (b"1 0 0 1 50 50 cm\n", b"1 0 0 1 50 50 cm Q\n"):
+        for letters, how in ((move.hex().encode() + b">", HEX), (base64.a85encode(move) + b"~>", A85)):
+            out = _steps(_stamp(_drawn([(letters, f"/Filter {how}"), b"1 w Q 0 0 10 10 re f\n"]), PLACE))
+            assert move in out and b"1 w Q 0 0 10 10 re f" in out, how
+    # Beside one that is not packed, it is taken out.
+    out = _steps(_stamp(_drawn([b"1 0 0 1 50 50 cm\n", b"1 w Q 0 0 10 10 re f\n"]), PLACE))
+    assert b"1 w   0 0 10 10 re f" in out
 
 
 def test_how_much_of_a_drawing_is_read(monkeypatch):
