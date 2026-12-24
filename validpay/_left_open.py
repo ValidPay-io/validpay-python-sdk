@@ -14,6 +14,9 @@ the stamp is drawn. That holds only for a page that closes what it opens and not
 - With a layer left open (BDC), the stamp belongs to it: where the layer is switched off,
   the stamp is not shown. And the standard allows no picture inside a text left open (BT).
   Such a page is to get their ends.
+- A shape that has begun, and that no step has painted or dropped, goes into the next one:
+  into the box that pypdf clips the stamp to, and the stamp can be cut away. Such a page is
+  to get the step that drops it (``n``).
 - A comment with no line end behind it, a (text) or a [list] that never ends take in
   whatever is added next, pypdf's ``Q`` first of all. Such a page is to get the end it
   lacks.
@@ -67,6 +70,9 @@ _STEPS = frozenset(
     b"Tm Tr Ts Tw Tz v w W W* y ' \"".split()
 )
 _VALUES = frozenset((b"true", b"false", b"null"))
+#: What a shape is made of, and what paints it or drops it. (A W between them does neither.)
+_SHAPES = frozenset(b"m l c v y h re".split())
+_PAINTS = frozenset(b"S s f F f* B B* b b* n".split())
 
 #: No real drawing has lists in lists in lists beyond this.
 _DEEPEST_LIST = 100
@@ -110,6 +116,7 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
     opened = 0  # Each q that has no Q so far.
     layers = 0  # Each BDC and BMC that has no EMC so far.
     in_text = False  # Behind a BT that has no ET so far.
+    shape = False  # One has begun that no step has painted or dropped so far.
     stray: List[int] = []
     ends: List[bytes] = []  # What ends each text and list that has begun and not ended.
     comment = False
@@ -183,6 +190,10 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
                 layers = max(0, layers - 1)
             elif thing in (b"BT", b"ET"):
                 in_text = thing == b"BT"
+            elif thing in _SHAPES:
+                shape = True
+            elif thing in _PAINTS:
+                shape = False
             elif thing == b"Q" and opened > 0:
                 opened -= 1
             elif thing == b"Q" and unused:
@@ -198,13 +209,15 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
                 at = _past_dots(drawing, at if at >= 0 else len(drawing))
                 letters = None
     # (A <<list of names and values>> may lack more than its end: a value.)
-    missing = ends[::-1] if understood and b">>" not in ends else []
+    missing = [] if b">>" in ends else ends[::-1]
     if opened + layers + sum(map(len, missing)) > _MOST_LEFT_OPEN:
         raise ValueError("more left open than any real drawing leaves")
     # A ")" stands behind a "%", each on a line of its own: the "%" is one more letter in a
-    # text that is open, and where none is, the line is a comment.
+    # text that is open, and where none is (a viewer can have found the end of a picture
+    # elsewhere), the line is a comment. A "]" and a ">" with nothing to close are passed over.
     closed = b"".join(b"%)\n" * len(end) if end[:1] == b")" else end + b"\n" for end in missing)
-    lacks = closed + (b"ET\n" if in_text else b"") + b"EMC\n" * layers + b"Q\n" * opened
+    lacks = closed + (b"ET\n" if in_text else b"") + (b"n\n" if shape else b"")
+    lacks += b"EMC\n" * layers + b"Q\n" * opened
     runs_on = last not in _SPACE and (is_name or not understood)
     closings = b"\n" + lacks if comment or runs_on or lacks else b""
     in_pieces: List[List[int]] = [[] for _ in pieces]

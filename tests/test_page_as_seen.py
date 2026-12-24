@@ -180,7 +180,8 @@ def _read(operations, shown=LETTER) -> dict:
     def corners(m, x=0.0, y=0.0, w=1.0, h=1.0):
         return [spot(m, x, y), spot(m, x + w, y), spot(m, x, y + h)]
 
-    here, clips, kept, box, text, size = (1, 0, 0, 1, 0, 0), [], [], None, None, None
+    here, clips, kept, text, size = (1, 0, 0, 1, 0, 0), [], [], None, None
+    shape, clipped = [], False  # What has begun and is not painted yet; and whether a W stands behind it.
     in_text, parts = False, 0
     seen = {"operators": [], "own": []}
     steps = [(operands, step) for operands, operator in operations for step in GLUED.get(operator, [operator])]
@@ -193,11 +194,18 @@ def _read(operations, shown=LETTER) -> dict:
         elif operator == b"cm":
             here = _times(operands, here)
         elif operator == b"re":
-            box = [float(v) for v in operands]
+            shape.append(corners(here, *(float(v) for v in operands)))
+        elif operator in (b"m", b"l"):
+            shape.append(spot(here, *(float(v) for v in operands)))
         elif operator == b"W":
-            clips = [*clips, corners(here, *box)]
-        elif operator == b"f":
-            seen["own"].append((corners(here, *box), clips))
+            clipped = True
+        elif operator in (b"f", b"n"):
+            what = shape[0] if len(shape) == 1 else shape
+            if operator == b"f":
+                seen["own"].append((what, clips))
+            if clipped:
+                clips = [*clips, what]
+            shape, clipped = [], False
         elif operator in (b"BT", b"ET"):
             in_text = operator == b"BT"
         elif operator in (b"BDC", b"BMC"):

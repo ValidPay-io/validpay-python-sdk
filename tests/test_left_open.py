@@ -301,6 +301,15 @@ def test_a_piece_that_two_pages_share(packed):
         _expect_behind(out, before[i], index=i)
 
 
+def test_a_shape_that_nothing_paints():
+    """pypdf clips the stamp to the page's box. A box that has begun in front of it and is
+    drawn the other way round would cut a hole into that one, just where the QR stands."""
+    pieces = [b"0 0 10 10 re f 612 0 -200 200 re"]
+    out = _stamp(_drawn(pieces), PLACE)
+    _expect_behind(out, _read(_operations(b"0 0 10 10 re f"))["own"])
+    assert _steps(out).startswith(b"q\n" + pieces[0] + b" \nn\nQ\n")
+
+
 def test_a_drawing_that_is_not_in_a_list():
     before = _read(_operations(OPEN))["own"]
     _expect_behind(_stamp(_drawn([OPEN], "5 0 R"), PLACE), before)
