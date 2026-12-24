@@ -345,6 +345,46 @@ def test_a_file_that_counts_more_pages_than_it_has():
     assert len(PdfReader(io.BytesIO(out)).pages) == 2 and "qr" not in _look(out, 1)
 
 
+SILENT = {
+    "the first page": {1},
+    "the second": {2},
+    "the last": {3},
+    "every page": {1, 2, 3},
+    "the first two, in a branch that does not say it either": {1, 2, "branch"},
+    "the whole tree": {"tree"},
+}
+
+
+@pytest.mark.parametrize("silent", SILENT.values(), ids=SILENT)
+def test_the_page_asked_for_where_one_does_not_say_that_it_is_a_page(silent):
+    """Viewers do without a /Type: what has no /Kids is a page."""
+    from pypdf import PdfReader
+
+    def says(which, what):
+        return "" if which in silent else f"/Type /{what}"
+
+    sizes = [(300, 400), (310, 410), (320, 420)]
+    in_branch = "branch" in silent
+    pdf = _file([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< {says('tree', 'Pages')} /Kids [{'6 0 R' if in_branch else '3 0 R 4 0 R'} 5 0 R] /Count 3 >>",
+        *(
+            f"<< {says(n, 'Page')} /Parent {6 if in_branch and n < 3 else 2} 0 R /MediaBox [0 0 {width} {height}] >>"
+            for n, (width, height) in enumerate(sizes, 1)
+        ),
+        "<< /Parent 2 0 R /Kids [3 0 R 4 0 R] /Count 2 >>",
+    ])
+    for number in (1, 2, 3):
+        out = _stamp(pdf, QrPlacement(page=number, anchor="bottom-right", x=36, y=36, width=72))
+        pages = PdfReader(io.BytesIO(out)).pages
+        assert [(page.mediabox.width, page.mediabox.height) for page in pages] == sizes
+        assert [n for n, page in enumerate(pages, 1) if page.get_contents() is not None] == [number]
+        size = sizes[number - 1]
+        _expect(_look(out, number - 1, (0, 0, *size, 0, 1)), size, *_corner("bottom-right", size, 36, 72), 72)
+    with pytest.raises(ValidPayError, match=r"out of range \(document has 3 page"):
+        _stamp(pdf, QrPlacement(page=4, anchor="bottom-right", x=36, y=36, width=72))
+
+
 @pytest.mark.parametrize("unit", [10**306, 10**400], ids=["the page would be", "it is itself"])
 def test_a_unit_past_all_size_counts_as_none(unit):
     """(pypdf 6 does not read a number that long; older ones do.)"""
