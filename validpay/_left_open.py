@@ -11,6 +11,9 @@ the stamp is drawn. That holds only for a page that closes what it opens and not
 - With a ``q`` left open, pypdf's ``Q`` closes the page's and not its own, and the stamp is
   drawn in the state the page left: elsewhere, in another size, or clipped away. Such a
   page is to get the closings it lacks, behind its own steps.
+- With a layer left open (BDC), the stamp belongs to it: where the layer is switched off,
+  the stamp is not shown. And the standard allows no picture inside a text left open (BT).
+  Such a page is to get their ends.
 - A comment with no line end behind it, a (text) or a [list] that never ends take in
   whatever is added next, pypdf's ``Q`` first of all. Such a page is to get the end it
   lacks.
@@ -35,6 +38,7 @@ needs nothing.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from typing import List, NamedTuple, Optional, Sequence
 
 _SPACE = b"\x00\t\n\x0c\r "
@@ -92,17 +96,20 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
     # Viewers put a space between two pieces, or nothing, and no line end: a comment at the
     # end of one runs on into the next.
     starts: List[int] = []
+    seams: List[int] = []  # Where two of them meet without a space of their own.
     length, last = 0, b" "
     for piece in pieces:
+        if piece and last not in _SPACE and piece[:1] not in _SPACE:
+            seams.append(length - 1)
         starts.append(length)
         length += len(piece) + 1
-        if piece:
-            if last not in _SPACE and piece[:1] not in _SPACE:
-                understood = False
-            last = piece[-1:]
+        last = piece[-1:] or last
     drawing = b"".join(piece + b" " for piece in pieces)
+    is_seam = frozenset(seams).__contains__
 
     opened = 0  # Each q that has no Q so far.
+    layers = 0  # Each BDC and BMC that has no EMC so far.
+    in_text = False  # Behind a BT that has no ET so far.
     stray: List[int] = []
     ends: List[bytes] = []  # What ends each text and list that has begun and not ended.
     comment = False
@@ -113,7 +120,10 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
     while True:
         found = _NEXT.match(drawing, at)
         assert found is not None  # It takes any byte.
-        at, thing = found.end(), found["thing"]
+        was, at, thing = at, found.end(), found["thing"]
+        # (A seam in the middle of a text or a comment is no matter.)
+        if seams and bisect_left(seams, at if thing is None else found.start("thing")) > bisect_left(seams, was):
+            understood = False
         if thing == b"":
             break
         if len(ends) > _DEEPEST_LIST:
@@ -133,6 +143,8 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
             depth = 1  # A text can have brackets in it.
             for mark in _IN_TEXT.finditer(drawing, at):
                 depth += {b"(": 1, b")": -1}.get(mark[0], 0)
+                if is_seam(mark.end() - 1):
+                    understood = False  # A backslash takes the sign behind it, and which one that is they do not agree.
                 if depth == 0:
                     at = mark.end()
                     break
@@ -165,6 +177,12 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
                 opened += thing.count(b"q")
             elif thing == b"q":
                 opened += 1
+            elif thing in (b"BDC", b"BMC"):
+                layers += 1
+            elif thing == b"EMC":
+                layers = max(0, layers - 1)
+            elif thing in (b"BT", b"ET"):
+                in_text = thing == b"BT"
             elif thing == b"Q" and opened > 0:
                 opened -= 1
             elif thing == b"Q" and unused:
@@ -180,13 +198,15 @@ def left_open(pieces: Sequence[bytes]) -> LeftOpen:
                 at = _past_dots(drawing, at if at >= 0 else len(drawing))
                 letters = None
     # (A <<list of names and values>> may lack more than its end: a value.)
-    missing = b"".join(reversed(ends)) if understood and b">>" not in ends else b""
-    if opened + len(missing) > _MOST_LEFT_OPEN:
+    missing = ends[::-1] if understood and b">>" not in ends else []
+    if opened + layers + sum(map(len, missing)) > _MOST_LEFT_OPEN:
         raise ValueError("more left open than any real drawing leaves")
+    # A ")" stands behind a "%", each on a line of its own: the "%" is one more letter in a
+    # text that is open, and where none is, the line is a comment.
+    closed = b"".join(b"%)\n" * len(end) if end[:1] == b")" else end + b"\n" for end in missing)
+    lacks = closed + (b"ET\n" if in_text else b"") + b"EMC\n" * layers + b"Q\n" * opened
     runs_on = last not in _SPACE and (is_name or not understood)
-    closings = b""
-    if comment or runs_on or missing or opened > 0:
-        closings = b"\n" + (missing + b"\n" if missing else b"") + b"Q\n" * opened
+    closings = b"\n" + lacks if comment or runs_on or lacks else b""
     in_pieces: List[List[int]] = [[] for _ in pieces]
     n = 0
     for place in stray if understood else ():

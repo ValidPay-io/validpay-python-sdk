@@ -75,8 +75,13 @@ def test_what_a_drawing_leaves_open(row):
 
 @pytest.mark.parametrize(
     "pieces",
-    [[b"1 w", b"Q 0 0 10 10 re f\n"], [b"[ w Q ] 0 d "], [b"] 1 w Q "]],
-    ids=["where two pieces meet without a space", "in a list", "behind a bracket that closes nothing"],
+    [
+        [b"1 w", b"Q 0 0 10 10 re f\n"],
+        [b"1 0 0 1 5", b"0 50 cm Q 0 0 10 10 re f\n"],
+        [b"[ w Q ] 0 d "],
+        [b"] 1 w Q "],
+    ],
+    ids=["where two pieces meet without a space", "where two numbers do", "in a list", "behind a bracket that closes nothing"],
 )
 def test_a_restore_stays_where_not_everything_was_understood(pieces):
     """Though nothing stands unused in front of it."""
@@ -91,7 +96,7 @@ def test_many_numbers_are_numbers():
 
 def test_as_much_left_open_as_is_closed():
     assert left_open([b"q " * 1_000]).closings == b"\n" + b"Q\n" * 1_000
-    assert left_open([b"(" * 1_000]).closings == b"\n" + b")" * 1_000 + b"\n"
+    assert left_open([b"(" * 1_000]).closings == b"\n" + b"%)\n" * 1_000
     assert left_open([b"[" * 100 + b"]" * 100]) == ([[]], b"")
 
 
@@ -103,8 +108,9 @@ def test_as_much_left_open_as_is_closed():
         b"(" * 1_001,
         b"q " * 1_001,
         b"q " * 1_000 + b"(a",
+        b"/OC /L1 BDC " * 1_001,
     ],
-    ids=["a picture without an end", "101 lists in lists", "texts in a text", "saves", "saves and a text"],
+    ids=["a picture without an end", "101 lists in lists", "texts in a text", "saves", "saves and a text", "layers"],
 )
 def test_what_is_not_read(drawing, monkeypatch):
     with pytest.raises(ValueError):
@@ -147,7 +153,47 @@ def test_a_drawing_is_read_however_programs_usually_pack_it(steps, said):
     _expect_behind(_stamp(_drawn([b"1 w\n", (steps, said)]), PLACE), before)
 
 
+#: Words that hardly repeat: what is cut off of them is some letters, not half of them.
+WORDS = " ".join(format((n * 7919 + 13) % 9973, "x") for n in range(60)).encode()
+
+
+@pytest.mark.parametrize(
+    "drawing, closings",
+    [
+        (b"BT /F1 12 Tf (" + WORDS + b") Tj ET", b"%)\nET\n"),
+        (b"BT /F1 12 Tf (one (" + WORDS + b")) Tj ET", b"%)\n%)\nET\n"),
+        (b"BT /F1 12 Tf [(a) 10 (" + WORDS + b")] TJ ET", b"%)\n]\nET\n"),
+        (b"BT /F1 12 Tf <" + WORDS.hex().encode() + b"> Tj ET", b">\nET\n"),
+        (b"/OC /L1 BDC BT /F1 12 Tf (" + WORDS + b") Tj ET EMC", b"%)\nET\nEMC\n"),
+        (b" ".join(b"%d w %d 0 5 5 re f" % (n * 7919 % 97, n % 5) for n in range(40)), b""),
+    ],
+    ids=["in a text", "in a text in a text", "in a list of texts", "in a text of numbers", "in a text, in a layer", "between its steps"],
+)
+def test_a_drawing_that_is_cut_off_gets_what_it_lacks_where_it_ends(drawing, closings):
+    piece = zlib.compress(OPEN + b" " + drawing)[:-18]
+    came = zlib.decompressobj().decompress(piece)
+    assert len(OPEN) + 100 < len(came) < len(OPEN + drawing) - 10, "it is cut in front of what closes it"
+    for steps, said in ((piece, f"/Filter {FLATE}"), (base64.a85encode(piece) + b"~>", f"/Filter [{A85} {FLATE}]")):
+        out = _stamp(_drawn([(steps, said)]), PLACE)
+        assert _steps(out).startswith(b"q\n" + came + b" \n" + closings + b"Q\n")
+        _expect_behind(out, _read(_operations(came + b"\n" + closings))["own"])
+
+
+def test_a_whole_piece_behind_one_that_is_cut_off():
+    """The text of the first runs on through it, as in viewers; then it ends."""
+    piece = zlib.compress(OPEN + b" BT /F1 12 Tf (" + WORDS + b") Tj ET")[:-18]
+    out = _stamp(_drawn([(piece, f"/Filter {FLATE}"), b"0 0 30 30 re f\n"]), PLACE)
+    assert b"0 0 30 30 re f\n \n%)\nET\nQ\n" in _steps(out)
+    _expect_behind(out, _read(_operations(OPEN))["own"])
+
+
 ZIPPED = zlib.compress(STRAY)
+def _flushed(steps: bytes) -> bytes:
+    """Packed, and open for more."""
+    packer = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return packer.compress(steps) + packer.flush(zlib.Z_FULL_FLUSH)
+
+
 #: Packed line by line, each line's first byte says how (a predictor).
 ROWS = zlib.compress(b"".join(b"\0" + STRAY.ljust(40)[i : i + 8] for i in range(0, 40, 8)))
 
@@ -161,16 +207,22 @@ ROWS = zlib.compress(b"".join(b"\0" + STRAY.ljust(40)[i : i + 8] for i in range(
         (zlib.compress(ZIPPED), f"/Filter [{FLATE} {FLATE}]"),
         # Read, but whether it came out as it went in is not known: a restore too many stays in it.
         (ZIPPED[:-1] + bytes([ZIPPED[-1] ^ 1]), f"/Filter {FLATE}"),
-        (ZIPPED[:-6], f"/Filter {FLATE}"),
-        (zlib.compress(OPEN + b" BT /F1 12 Tf (" + b"a word and more " * 20 + b") Tj ET")[:-14], f"/Filter {FLATE}"),
-        (base64.a85encode(ZIPPED) + b"~>", f"/Filter [{A85} {FLATE}]"),
+        (zlib.compress(STRAY.ljust(400))[:-5], f"/Filter {FLATE}"),
+        (b"\x78\x9c" + _flushed(OPEN) + b"\x07", f"/Filter {FLATE}"),
+        # Its steps would come out, but nobody looks for them.
+        (b"\x78\x9d" + zlib.compress(OPEN)[2:], f"/Filter {FLATE}"),
+        (b"\x79\x18" + zlib.compress(OPEN)[2:], f"/Filter {FLATE}"),
+        (b"\x78\xbb" + zlib.compress(OPEN)[2:], f"/Filter {FLATE}"),
+        (b"\x78", f"/Filter {FLATE}"),
+        (b"\x78\x9c", f"/Filter {FLATE}"),
         (STRAY.hex().encode() + b">", f"/Filter {HEX}"),
         (zlib.compress(OPEN.ljust(5 * MB)), f"/Filter {FLATE}"),
         (OPEN.ljust(5 * MB), ""),
         (base64.a85encode(OPEN.ljust(36)) + b"z" * (5 * MB // 4) + b"~>", f"/Filter {A85}"),
     ],
     ids=["kept in a file of its own", "with a predictor", "the same, by its short name", "packed twice",
-         "its check sum does not fit", "cut off", "cut off inside a text", "in letters, with a restore too many", "in digits, with one",
+         "its check sum does not fit", "cut off", "damaged behind its first steps", "its first two bytes do not fit together",
+         "they name another way of packing", "they ask for a dictionary", "a single byte", "its two first bytes alone", "in digits, with one",
          "5 MB in 5 KB", "5 MB", "5 MB of a million letters"],
 )
 def test_a_drawing_that_is_not_read_or_not_known_to_be_exact_is_stamped_as_it_is(steps, said, monkeypatch):
@@ -186,9 +238,11 @@ def test_a_restore_stays_beside_a_piece_in_letters():
         for letters, how in ((move.hex().encode() + b">", HEX), (base64.a85encode(move) + b"~>", A85)):
             out = _steps(_stamp(_drawn([(letters, f"/Filter {how}"), b"1 w Q 0 0 10 10 re f\n"]), PLACE))
             assert move in out and b"1 w Q 0 0 10 10 re f" in out, how
-    # Beside one that is not packed, it is taken out.
-    out = _steps(_stamp(_drawn([b"1 0 0 1 50 50 cm\n", b"1 w Q 0 0 10 10 re f\n"]), PLACE))
-    assert b"1 w   0 0 10 10 re f" in out
+    # Beside one that is not packed, or whose own check sum fits, it is taken out.
+    move = b"1 0 0 1 50 50 cm\n"
+    for piece in (move, (base64.a85encode(zlib.compress(move)) + b"~>", f"/Filter [{A85} {FLATE}]")):
+        out = _steps(_stamp(_drawn([piece, b"1 w Q 0 0 10 10 re f\n"]), PLACE))
+        assert b"1 w   0 0 10 10 re f" in out
 
 
 def test_how_much_of_a_drawing_is_read(monkeypatch):
@@ -209,9 +263,12 @@ def test_no_more_is_unpacked_than_is_read():
 
     zipped = piece(zlib.compress(b" " * MB), f"/Filter {FLATE}")
     assert _unpacked(zipped, MB) == (b" " * MB, True)
+    cut = piece(zlib.compress(b" " * MB)[:-9], f"/Filter {FLATE}")
+    came, exact = _unpacked(cut, MB)
+    assert 2_001 < len(came) < MB and not exact
     letters = piece(b" " * 2_000 + b"~>", f"/Filter {A85}")
     assert _unpacked(letters, 2_002) == (b"", False)
-    for one in (zipped, letters):
+    for one in (zipped, cut, letters):
         with pytest.raises(ValueError):
             _unpacked(one, 2_001)
 

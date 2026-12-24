@@ -82,9 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **PDF pages that share their content.** The QR for one of them no longer comes
   out on the others too, and the others keep what they show.
 - **PDF pages whose own content leaves something open** (a `q` with no `Q`, a `Q` too
-  many, a comment or a string that never ends). Viewers show such a page without a
-  word, but the QR landed elsewhere, in another size, or nowhere. It now lands where it
-  lands on any other page, and the page looks as it did.
+  many, a comment or a string that never ends, a text or a layer that is not closed),
+  also because it is cut off. Viewers show such a page without a word, but the QR landed
+  elsewhere, in another size, or nowhere. It now lands where it lands on any other page,
+  and the page looks as it did.
 - A QR flush with the page's edge is no longer refused for a rounding error.
 - **A document whose type has a letter outside ASCII (`"Façade permit"`) opens
   with every kit and on the website.** The type is bound into the encryption,

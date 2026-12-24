@@ -111,20 +111,22 @@ def _drawn(pieces, *contents) -> bytes:
     """A file of Letter pages that share their font and these pieces of drawing: a page
     for each of ``contents``, or one page with all the pieces. Object 5 is the first
     piece, the one after the last a list of them all. A piece can come with what it says
-    of its packing."""
+    of its packing. L1 is a layer that is switched off."""
     first = 5
     whole = "[" + " ".join(f"{first + i} 0 R" for i in range(len(pieces))) + "]"
     contents = contents or (whole,)
     pages = first + len(pieces) + 1
+    layer = pages + len(contents)
     return _file([
-        "<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [{layer} 0 R] /D << /OFF [{layer} 0 R] >> >> >>",
         "<< /Type /Pages /Kids [" + " ".join(f"{pages + i} 0 R" for i in range(len(contents)))
         + f"] /Count {len(contents)} /MediaBox [0 0 612 792] /Resources 3 0 R >>",
-        "<< /Font << /F1 4 0 R >> >>",
+        f"<< /Font << /F1 4 0 R >> /Properties << /L1 {layer} 0 R >> >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         *(_stream(*piece) if isinstance(piece, tuple) else _stream(piece) for piece in pieces),
         whole,
         *(f"<< /Type /Page /Parent 2 0 R /Contents {c} >>" for c in contents),
+        "<< /Type /OCG /Name (Layer) >>",
     ])
 
 
@@ -161,7 +163,8 @@ GLUED = {b"fq": [b"f", b"q"], b"gq": [b"g", b"q"]}
 def _read(operations, shown=LETTER) -> dict:
     """For the stamp's clip, the QR and the line under it, three corners each (bottom
     left, bottom right, top left), counted in points from the LEFT and from the TOP of
-    the page as shown. And what the page draws itself, with what clips it."""
+    the page as shown. And what the page draws itself, with what clips it. The stamp may
+    belong to no text and no part (layer) of the page."""
     left, bottom, right, top, turn, unit = shown
 
     def spot(m, x, y):
@@ -178,6 +181,7 @@ def _read(operations, shown=LETTER) -> dict:
         return [spot(m, x, y), spot(m, x + w, y), spot(m, x, y + h)]
 
     here, clips, kept, box, text, size = (1, 0, 0, 1, 0, 0), [], [], None, None, None
+    in_text, parts = False, 0
     seen = {"operators": [], "own": []}
     steps = [(operands, step) for operands, operator in operations for step in GLUED.get(operator, [operator])]
     for operands, operator in steps:
@@ -194,8 +198,14 @@ def _read(operations, shown=LETTER) -> dict:
             clips = [*clips, corners(here, *box)]
         elif operator == b"f":
             seen["own"].append((corners(here, *box), clips))
+        elif operator in (b"BT", b"ET"):
+            in_text = operator == b"BT"
+        elif operator in (b"BDC", b"BMC"):
+            parts += 1
+        elif operator == b"EMC":
+            parts = max(0, parts - 1)
         elif operator == b"Do":
-            assert "qr" not in seen
+            assert "qr" not in seen and not in_text and parts == 0
             seen["qr"] = corners(here)
             [seen["clip"]] = clips
         elif operator == b"Tf":
@@ -203,7 +213,7 @@ def _read(operations, shown=LETTER) -> dict:
         elif operator == b"Tm":
             text = _times(operands, here)
         elif operator == b"Tj" and operands[0] == CAPTION:
-            assert "line" not in seen
+            assert "line" not in seen and in_text and parts == 0
             seen["line"] = corners(text, 0, 0, size, size)
             [seen["line's clip"]] = clips
         elif operator == b"Tj":
