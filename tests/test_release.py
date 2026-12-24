@@ -1,4 +1,4 @@
-"""The 2.0.0 release (Command's approved versions, 2026-12-07): one version
+"""The 2.0.0 release: one version
 everywhere, dated only on the day it is published, with what an upgrader must
 change, and the licence in the form setuptools keeps building."""
 import re

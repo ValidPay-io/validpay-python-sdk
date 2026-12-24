@@ -128,7 +128,7 @@ def test_error_details_withhold_key_material_at_any_depth():
     assert e.details == {"pieces": "[withheld]", "nested": [{"fragment_b": "[withheld]", "ok": 1}], "intent_id": "vp_1"}
 
 
-# --- rail_binding (ValidPay Command, 12-07): sig_v 2 is required exactly when
+# --- rail_binding: sig_v 2 is required exactly when
 # the API answers rail_binding: true for the document. ----------------------
 
 def _signed_v2(priv, commitment, intent=INTENT, piece=PIECE):

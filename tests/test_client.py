@@ -1058,7 +1058,7 @@ def test_a_seal_without_its_anti_fake_code_fails_loudly(bad):
 
 @pytest.mark.parametrize("flag, required", [(True, True), (False, False), (None, False)])
 def test_verify_intent_requires_the_rail_binding_exactly_when_the_api_says_so(monkeypatch, flag, required):
-    """rail_binding (ValidPay Command, 12-07): the API's own answer decides
+    """rail_binding: the API's own answer decides
     whether the rail must answer content-bound (sig_v 2)."""
     import validpay.client as client_mod
 
