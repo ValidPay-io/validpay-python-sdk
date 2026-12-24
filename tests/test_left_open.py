@@ -187,7 +187,19 @@ def test_a_whole_piece_behind_one_that_is_cut_off():
     _expect_behind(out, _read(_operations(OPEN))["own"])
 
 
+@pytest.mark.parametrize(
+    "began, closings", [(b"[(a) -20 ", b"%)\n]\nET\n"), (b"(a ", b"%)\n%)\nET\n")], ids=["a list", "a text"]
+)
+def test_a_text_that_is_cut_off_behind_a_piece_that_began_something(began, closings):
+    piece = zlib.compress(b"(" + WORDS + b")")[:-18]
+    out = _stamp(_drawn([OPEN + b" BT /F1 12 Tf " + began, (piece, f"/Filter {FLATE}")]), PLACE)
+    assert b" \n" + closings + b"Q\n" in _steps(out)
+    _expect_behind(out, _read(_operations(OPEN))["own"])
+
+
 ZIPPED = zlib.compress(STRAY)
+
+
 def _flushed(steps: bytes) -> bytes:
     """Packed, and open for more."""
     packer = zlib.compressobj(wbits=-zlib.MAX_WBITS)
